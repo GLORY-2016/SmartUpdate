@@ -1,0 +1,19 @@
+## Build output
+[Bb]in/
+[Oo]bj/
+.vs/
+
+## Visual Studio user files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+## Test output
+TestResults/
+*.trx
+*.log
+
+## Local tooling and IDE files
+.idea/
+*.DotSettings.user

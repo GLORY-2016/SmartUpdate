@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>AnyCPU</Platforms>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SmartUpdate.Engine\SmartUpdate.Engine.csproj" />
+    <ProjectReference Include="..\SmartUpdate.WuaWorker\SmartUpdate.WuaWorker.csproj"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="CopyWuaWorker" AfterTargets="Build">
+    <ItemGroup>
+      <WuaWorkerFiles Include="$(MSBuildProjectDirectory)\..\SmartUpdate.WuaWorker\bin\$(Configuration)\$(TargetFramework)\*.*" />
+      <WuaWorkerRuntimeFiles Include="$(MSBuildProjectDirectory)\..\SmartUpdate.WuaWorker\bin\$(Configuration)\$(TargetFramework)\runtimes\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WuaWorkerFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(WuaWorkerRuntimeFiles)"
+          DestinationFiles="@(WuaWorkerRuntimeFiles->'$(TargetDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

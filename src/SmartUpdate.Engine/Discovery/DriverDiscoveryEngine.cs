@@ -1,0 +1,76 @@
+using SmartUpdate.Engine.Matching;
+
+namespace SmartUpdate.Engine.Discovery;
+
+public sealed class DriverDiscoveryEngine
+{
+    public const string ContractVersion = "1.0";
+    private readonly IReadOnlyList<IDriverDiscoverySource> _sources;
+    private readonly IDriverDiscoveryCache _cache;
+
+    public DriverDiscoveryEngine(IEnumerable<IDriverDiscoverySource> sources, IDriverDiscoveryCache? cache = null)
+    {
+        _sources = sources.DistinctBy(source => source.SourceName, StringComparer.OrdinalIgnoreCase).ToArray();
+        _cache = cache ?? new InMemoryDriverDiscoveryCache();
+    }
+
+    public async Task<DriverDiscoveryResult> DiscoverAsync(
+        DeviceIdentity device, CancellationToken cancellationToken = default)
+        => await DiscoverAsync(DriverDiscoveryRequest.From(device), cancellationToken)
+            .ConfigureAwait(false);
+
+    public async Task<DriverDiscoveryResult> DiscoverAsync(
+        DriverDiscoveryRequest request, CancellationToken cancellationToken = default)
+    {
+        if (request.HardwareIds.Count == 0 && request.CompatibleIds.Count == 0 &&
+            string.IsNullOrWhiteSpace(request.Manufacturer))
+            return Invalid(request, "No hardware IDs, compatible IDs, or manufacturer evidence.");
+        if (_cache.TryGet(request, out var cached))
+            return cached;
+
+        var results = new List<DriverDiscoverySourceResult>();
+        foreach (var source in _sources)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            results.Add(await source.DiscoverAsync(request, cancellationToken).ConfigureAwait(false));
+        }
+
+        var candidates = Deduplicate(results.SelectMany(result => result.Candidates)).ToArray();
+        var status = GetStatus(results, candidates);
+        var warnings = results.SelectMany(result => result.Warnings).Distinct(StringComparer.Ordinal).ToArray();
+        var discovery = new DriverDiscoveryResult(ContractVersion, request.Device, status,
+            results.Select(result => result.SourceName).ToArray(), candidates, results, warnings,
+            DateTimeOffset.UtcNow);
+        if (status is DiscoveryStatus.Found or DiscoveryStatus.NotFound)
+            _cache.Set(request, discovery);
+        return discovery;
+    }
+
+    private static IReadOnlyList<DriverCandidate> Deduplicate(IEnumerable<DriverCandidate> candidates) =>
+        candidates.GroupBy(candidate => Identity(candidate), StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderBy(candidate => candidate.Source, StringComparer.OrdinalIgnoreCase).First())
+            .ToArray();
+
+    private static string Identity(DriverCandidate candidate) =>
+        !string.IsNullOrWhiteSpace(candidate.PackageIdentity)
+            ? "package:" + candidate.PackageIdentity
+            : $"{candidate.InfName}|{candidate.Version}|{candidate.Provider}".ToUpperInvariant();
+
+    private static DiscoveryStatus GetStatus(
+        IReadOnlyList<DriverDiscoverySourceResult> results, IReadOnlyList<DriverCandidate> candidates)
+    {
+        if (candidates.Count > 0 && results.All(result => result.Status is DiscoverySourceStatus.Found or DiscoverySourceStatus.NotFound))
+            return DiscoveryStatus.Found;
+        if (candidates.Count > 0) return DiscoveryStatus.Partial;
+        if (results.Count > 0 && results.All(result => result.Status == DiscoverySourceStatus.NotFound))
+            return DiscoveryStatus.NotFound;
+        if (results.Any(result => result.Status is DiscoverySourceStatus.SourceUnavailable or DiscoverySourceStatus.Timeout or DiscoverySourceStatus.NetworkError))
+            return DiscoveryStatus.SourceUnavailable;
+        return DiscoveryStatus.Unknown;
+    }
+
+    private static DriverDiscoveryResult Invalid(DriverDiscoveryRequest request, string warning) =>
+        new(ContractVersion, request.Device, DiscoveryStatus.InvalidRequest, Array.Empty<string>(),
+            Array.Empty<DriverCandidate>(), Array.Empty<DriverDiscoverySourceResult>(),
+            new[] { warning }, DateTimeOffset.UtcNow);
+}

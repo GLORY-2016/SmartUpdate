@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.0" />
+    <ProjectReference Include="..\..\src\SmartUpdate.Engine\SmartUpdate.Engine.csproj" />
+    <ProjectReference Include="..\..\src\SmartUpdate.Cli\SmartUpdate.Cli.csproj" />
+    <ProjectReference Include="..\..\src\SmartUpdate.Gui\SmartUpdate.Gui.csproj" />
+  </ItemGroup>
+</Project>
