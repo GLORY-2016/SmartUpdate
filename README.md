@@ -6,12 +6,18 @@ report are available in English, Arabic and French.
 
 ![SmartUpdate desktop scan](docs/dashboard.png)
 
-**Preview for Windows 11 and compatible Windows 10 systems.** The current
+**[Download SmartUpdate 0.2.0 for Windows x64](https://github.com/GLORY-2016/SmartUpdate/releases/download/v0.2.0/SmartUpdate-0.2.0-win-x64.exe)** · [Release notes and checksum](https://github.com/GLORY-2016/SmartUpdate/releases/tag/v0.2.0)
+
+**Windows 11 and compatible Windows 10 systems.** The current
 build targets .NET 10 and Windows build 17763 or later. Windows 7 and 8.1
 are outside this build's target. Check [Microsoft's .NET support
 matrix](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 before deploying to an older PC. Available updates depend on the Windows
 edition, servicing policy, hardware and manufacturer.
+
+Open the downloaded EXE directly. The .NET runtime and Windows Update helper
+are included and unpack into a versioned directory on first use. The EXE is
+unsigned. You can verify the SHA-256 against the checksum on GitHub Releases.
 
 ## Check a PC
 
@@ -96,7 +102,22 @@ Keep the Windows Update worker alongside the application. The automated tests
 use fixtures and simulated sources. A passing test run does not establish
 hardware coverage or verify a live installation.
 
-## Build a portable package
+## Build the downloadable EXE
+
+From the repository root in PowerShell, run
+`./scripts/Publish-Release.ps1`. It builds the Windows x64 runtime and worker
+into the desktop download, includes the license notices and tests the actual
+EXE in isolation without scanning the PC. The EXE and its SHA-256 file are
+written to `bin/release/<version>`. To run a separate check, invoke the
+download with `--verify-package` and check its exit code. Zero indicates
+that the dashboard, worker and notices were verified.
+
+For a GitHub release, match the desktop version with a tag such as
+`v0.2.0` and add the corresponding release notes under `docs/releases/`.
+The release workflow tests the source, builds the EXE on Windows and checks
+its checksum before publishing both files to the tagged release.
+
+## Build a portable folder
 
 Run the following from the repository root with the SDK installed.
 
@@ -108,7 +129,7 @@ The script creates a self-contained folder under `bin/portable`.
 Keep all files together and launch `SmartUpdate.Gui.exe`.
 An SDK is unnecessary on the destination PC. Native x86 and ARM64 builds
 can be requested using `win-x86` and `win-arm64`. Each build requires separate
-hardware testing. Locally built preview packages have no publisher signature.
+hardware testing. The Windows executable is currently unsigned.
 
 ## Engineering notes
 
@@ -129,6 +150,6 @@ details from issue reports.
 
 ## License
 
-This repository currently has no explicit open-source license. Until one is
-added by the project owner, normal repository access should not be interpreted
-as permission to redistribute or relicense the work.
+SmartUpdate is open source under the [MIT License](LICENSE).
+Copyright © 2026 Oussema Nouri. Bundled dependencies retain their own
+[licenses and notices](THIRD-PARTY-NOTICES.md).

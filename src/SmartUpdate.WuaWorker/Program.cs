@@ -13,6 +13,13 @@ if (!OperatingSystem.IsWindows())
     return 0;
 }
 
+if (args is ["--verify-package"])
+{
+    // No COM session, inventory, downloads or installs in the packaging check.
+    Console.Write("SmartUpdate.Worker.Ready");
+    return 0;
+}
+
 if (args is ["software-scan"])
 {
     try

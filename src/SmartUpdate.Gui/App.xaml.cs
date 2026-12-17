@@ -4,6 +4,18 @@ namespace SmartUpdate.Gui;
 
 public partial class App : System.Windows.Application
 {
+    protected override void OnStartup(System.Windows.StartupEventArgs e)
+    {
+        if (e.Args is ["--verify-package"])
+        {
+            ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            Shutdown(PackageSelfTest.Run());
+            return;
+        }
+        base.OnStartup(e);
+        new MainWindow().Show();
+    }
+
     public App()
     {
         DispatcherUnhandledException += (_, args) =>

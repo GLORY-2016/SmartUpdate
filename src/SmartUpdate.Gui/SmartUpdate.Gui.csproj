@@ -2,6 +2,10 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <Version>0.2.0</Version>
+    <Authors>Oussema Nouri</Authors>
+    <Product>SmartUpdate</Product>
+    <Copyright>Copyright © 2026 Oussema Nouri</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>SmartUpdate.ico</ApplicationIcon>
@@ -15,4 +19,16 @@
                       ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
   <Import Project="..\SmartUpdate.WuaWorker\WorkerHost.targets" />
+  <ItemGroup Condition="'$(SmartUpdateStandaloneWorker)' != ''">
+    <Content Include="$(SmartUpdateStandaloneWorker)">
+      <Link>SmartUpdate.WuaWorker.exe</Link>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmartUpdateNotices)' != ''">
+    <Content Include="$(SmartUpdateNotices)\*.*">
+      <Link>Notices\%(Filename)%(Extension)</Link>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
 </Project>

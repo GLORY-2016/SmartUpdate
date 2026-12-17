@@ -1,0 +1,63 @@
+name: Publish Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Check tag and application version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -Raw src/SmartUpdate.Gui/SmartUpdate.Gui.csproj)).Project.PropertyGroup.Version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'The tag must match the desktop app version.' }
+      - name: Run automated tests
+        run: dotnet test SmartUpdate.Engine.sln -c Release
+      - name: Build and verify a standalone executable
+        shell: pwsh
+        run: ./scripts/Publish-Release.ps1 -OutputDirectory ./release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-windows-x64
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-x64
+          path: release
+      - name: Check download integrity and publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file="SmartUpdate-${GITHUB_REF_NAME#v}-win-x64.exe"
+          (cd release && sha256sum --check "$file.sha256")
+          gh release create "$GITHUB_REF_NAME" "release/$file" "release/$file.sha256" \
+            --verify-tag --title "SmartUpdate $GITHUB_REF_NAME for Windows" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" --latest

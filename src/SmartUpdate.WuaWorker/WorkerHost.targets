@@ -6,7 +6,7 @@
     <_WuaOutput>$(MSBuildThisFileDirectory)bin\$(Configuration)\$(TargetFramework)\</_WuaOutput>
     <_WuaOutput Condition="'$(RuntimeIdentifier)' != ''">$(_WuaOutput)$(RuntimeIdentifier)\</_WuaOutput>
   </PropertyGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(SmartUpdateStandaloneWorker)' == ''">
     <Content Include="$(_WuaOutput)SmartUpdate.WuaWorker.exe;$(_WuaOutput)SmartUpdate.WuaWorker.dll;$(_WuaOutput)SmartUpdate.WuaWorker.deps.json;$(_WuaOutput)SmartUpdate.WuaWorker.runtimeconfig.json">
       <Link>%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
