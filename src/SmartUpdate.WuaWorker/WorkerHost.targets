@@ -1,0 +1,17 @@
+<Project>
+  <!-- Both hosts reference the engine, so the host supplies its own engine,
+       native dependencies and runtime. Never copy an older engine or mix RIDs
+       from the worker's bin directory. Explicit names work on a clean build. -->
+  <PropertyGroup>
+    <_WuaOutput>$(MSBuildThisFileDirectory)bin\$(Configuration)\$(TargetFramework)\</_WuaOutput>
+    <_WuaOutput Condition="'$(RuntimeIdentifier)' != ''">$(_WuaOutput)$(RuntimeIdentifier)\</_WuaOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(_WuaOutput)SmartUpdate.WuaWorker.exe;$(_WuaOutput)SmartUpdate.WuaWorker.dll;$(_WuaOutput)SmartUpdate.WuaWorker.deps.json;$(_WuaOutput)SmartUpdate.WuaWorker.runtimeconfig.json">
+      <Link>%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+      <Visible>false</Visible>
+    </Content>
+  </ItemGroup>
+</Project>

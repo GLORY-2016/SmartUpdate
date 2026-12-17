@@ -1,194 +1,131 @@
 # SmartUpdate
 
-SmartUpdate is a Windows-first engineering project for inspecting installed
-hardware and software, evaluating update candidates, and eventually applying
-carefully gated updates. It is not finished software and should be treated as
-work in progress. Inventory, matching, decision, discovery, acquisition,
-installation, recovery, applications, orchestration, and a WPF client are
-present in different levels of completeness; broad, reliable driver discovery
-and a general rollback mechanism are still unresolved.
+SmartUpdate helps you diagnose driver problems on Windows PCs, including
+machines that have lost network access. The desktop interface and portable
+report are available in English, Arabic and French.
 
-I started this project to separate the difficult parts of updating a Windows
-machine instead of treating an update as “find a newer driver and install it.”
-Hardware identity, provenance, compatibility, version evidence, package
-validation, authorization, and post-install verification need different
-failure rules. SmartUpdate keeps those concerns separate and fails closed when
-the evidence is missing.
+![SmartUpdate desktop scan](docs/dashboard.png)
 
-## Design
+**Preview for Windows 11 and compatible Windows 10 systems.** The current
+build targets .NET 10 and Windows build 17763 or later. Windows 7 and 8.1
+are outside this build's target. Check [Microsoft's .NET support
+matrix](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
+before deploying to an older PC. Available updates depend on the Windows
+edition, servicing policy, hardware and manufacturer.
 
-The intended flow is:
+## Check a PC
 
-```text
-Inventory
-  -> Discovery
-  -> Candidate normalization
-  -> Hardware compatibility matching
-  -> Update decision
-  -> Deterministic risk/intelligence
-  -> Package acquisition and validation
-  -> Explicit installation
-  -> Recovery
-```
+1. Run a scan. SmartUpdate reads Windows device information, including
+   hardware IDs, the installed driver and Device Manager problem codes.
+2. Open the driver list. Filter by devices with problems or available
+   offers. Check the device name, provider and version before acting.
+3. For a Windows Update offer, open **Optional updates** and select the
+   driver in Windows Settings. Older builds may open the main Windows Update
+   page. Windows controls the download, installation and restart prompts.
+4. Use the separate **Windows Update** check for software and system updates.
+   The applications view lists locally installed programs. Desktop scans
+   skip WinGet discovery and never upgrade apps automatically.
 
-The first seven stages are represented in the current code, although not every
-source or package type is complete. Recovery exists as a separate boundary and
-currently refuses unsupported generic rollback operations. The code does not
-pretend that a missing candidate, an unavailable source, an unknown match, and
-an incompatible candidate mean the same thing.
+On eligible peripherals, **Update driver…** opens the [Windows driver
+wizard](https://learn.microsoft.com/windows/win32/api/newdev/nf-newdev-dishowupdatedevice).
+This requires explicit confirmation and a native, already-elevated build.
+SmartUpdate checks the current device identity and problem code again.
+The wizard lets you review a local driver folder or use Windows search.
+No driver is preselected. Recheck the device after the wizard completes.
+If a restart is needed, save your work and restart manually.
 
-The central safety rules are:
+The scan works across PC brands. Windows Update Agent searches for the
+current machine. SmartUpdate compares the results with each eligible device,
+including physical adapters using generic Microsoft drivers. It also offers
+links to recognized PC and component manufacturers and Microsoft Update
+Catalog searches for supported hardware IDs. These are manual lookups.
+SmartUpdate ships no driver database and cannot guarantee a package for
+every device.
 
-- scanning is read-only;
-- matching is deterministic and is the compatibility authority;
-- source failures remain visible;
-- unknown evidence remains unknown;
-- packages are not downloaded or installed merely because they were discovered;
-- installation requires explicit confirmation, elevation, validation, device
-  rechecks, and transaction guards;
-- SmartUpdate never performs an automatic reboot, bulk unattended install, or
-  arbitrary package execution;
-- no AI, LLM, or ML service is used.
+## How to read a result
 
-## Current status
-
-### Implemented
-
-- Raw and normalized Windows inventory with versioned JSON output.
-- Device classification, physical grouping, normalized hardware IDs, driver
-  date handling, provenance, and inventory quality reporting.
-- Deterministic driver matching using hardware and compatible IDs plus
-  operating-system and architecture evidence.
-- Separate driver decision and metadata-only intelligence stages.
-- A shared Engine scan pipeline used by the CLI and GUI.
-- Windows Update Agent discovery through the isolated WUA worker.
-- Fail-closed placeholders for Microsoft Update Catalog and Lenovo discovery.
-- HTTPS download policy, redirect validation, hashing, staging cleanup, INF
-  validation, catalog signature verification on Windows, and provenance.
-- Explicit `pnputil` installation for validated staged INF packages.
-- Explicit Microsoft-sourced installation through the WUA worker when all
-  existing gates pass.
-- Application inventory, deterministic matching and decision logic, WinGet
-  discovery when available, and MSI-only installation.
-- Multi-component orchestration plans with integrity checks and explicit
-  confirmation.
-- WPF dashboard, source-state presentation, progress/cancellation, audit
-  display, and read-only audit JSON export.
-
-### Research or incomplete
-
-- `docs\rollback-options.md` records supported Windows mechanisms and a
-  possible future adapter. The production recovery adapter remains
-  `RollbackUnavailable`; no generic rollback implementation is claimed.
-- WUA is a real discovery source, but its metadata is limited. Missing version,
-  signature, INF, or package identity data is not guessed.
-- Microsoft Catalog and Lenovo sources intentionally return unavailable states
-  because no supported integration endpoint is configured.
-- WinGet updates can be reported, but the installation engine remains MSI-only.
-- Real-machine WUA installation and signature verification require a disposable,
-  elevated Windows environment and are not covered by ordinary unit tests.
-
-## Architecture
-
-The production scan composition lives in
-`src\SmartUpdate.Engine\Inventory\ScanPipeline.cs`. `IScanPipeline` and
-`ScanPipelineFactory` provide one composition point for CLI and GUI callers.
-The pipeline collects inventory, runs `DriverScanPipeline`, evaluates
-applications, and returns `SystemScanResult`.
-
-Driver discovery is source-scoped. The default sources are the Windows Update
-Agent adapter and the two fail-closed adapters noted above. Results retain
-`Found`, `NotFound`, `SourceUnavailable`, `Timeout`, and related states.
-`LocalInstalledDriverCandidateSource` is a test fixture and is not used to
-pretend that an installed driver is an available update.
-
-The detailed call graph is in
-[`docs/current-pipeline.md`](docs/current-pipeline.md). Windows Update
-validation instructions are in
-[`docs/wua-validation.md`](docs/wua-validation.md), and rollback research is
-in [`docs/rollback-options.md`](docs/rollback-options.md).
-
-## Repository layout
-
-| Path | Purpose |
+| Finding | What it means |
 | --- | --- |
-| `src\SmartUpdate.Engine` | Inventory, discovery, matching, decisions, acquisition, installation, recovery, applications, and orchestration |
-| `src\SmartUpdate.Cli` | Read-only scan/plan commands and explicit transaction commands |
-| `src\SmartUpdate.Gui` | WPF presentation layer |
-| `src\SmartUpdate.WuaWorker` | Isolated Windows Update Agent process |
-| `tests\SmartUpdate.Engine.Tests` | Unit and presentation tests using fakes and in-memory providers |
-| `docs` | Current pipeline, WUA validation, and rollback research |
+| Missing driver | Windows reports Code 28. |
+| Device problem | Windows reports another device error. For example, Code 22 means the device is disabled. |
+| Newer version | An exact hardware ID match has a higher comparable version from the same provider. |
+| Windows Update offer | Windows lists a matching driver. Its version may be unknown. |
+| No offer | The checked sources returned no matching upgrade. The manufacturer may have additional packages. |
+| Unavailable or needs review | A source failed or the available evidence was insufficient. |
 
-## Build and run
+## When the network driver is missing
 
-Requirements: Windows and the .NET 10 SDK specified by `global.json`.
+Use **Offline tools** to save an HTML report to a USB drive. Open it on a connected
+PC, follow the official support links and verify the model, hardware ID,
+Windows version and architecture. Transfer the manufacturer's signed package
+back to the original PC.
+
+The report opens offline and omits Windows serial numbers, device instance
+paths and installed application records. It includes the PC model, Windows
+build, device details and eligible product-level hardware IDs. Review it
+before sharing. Following a Catalog link sends the displayed hardware ID
+to Microsoft.
+
+You can also search an extracted local driver folder for exact hardware ID
+matches in compatible INF model sections. This lookup only identifies files
+for review. It does not validate signatures, execute installers or change
+drivers.
+
+## Build and test
+
+Use Windows and the .NET 10 SDK selected by `global.json`. Run these
+commands from the repository root.
 
 ```powershell
 dotnet restore SmartUpdate.Engine.sln
-dotnet build SmartUpdate.Engine.sln --configuration Release
-dotnet test SmartUpdate.Engine.sln --configuration Release
+dotnet build SmartUpdate.Engine.sln --configuration Release --no-restore
+dotnet test SmartUpdate.Engine.sln --configuration Release --no-build
+dotnet run --project src\SmartUpdate.Gui --configuration Release --no-build
 ```
 
-Read-only CLI commands:
+The CLI also offers read-only scans and planning. Its application discovery
+can query WinGet when available. Desktop scans use local app inventory only.
 
 ```powershell
-dotnet run --project src\SmartUpdate.Cli\SmartUpdate.Cli.csproj -- scan
-dotnet run --project src\SmartUpdate.Cli\SmartUpdate.Cli.csproj -- app-scan
-dotnet run --project src\SmartUpdate.Cli\SmartUpdate.Cli.csproj -- plan --output smartupdate-plan.json
+dotnet run --project src\SmartUpdate.Cli -- scan
+dotnet run --project src\SmartUpdate.Cli -- app-scan
+dotnet run --project src\SmartUpdate.Cli -- plan --output smartupdate-plan.json
 ```
 
-`scan`, `app-scan`, and `plan` do not download or install packages. The
-`install`, `app-install`, `execute`, and `recover` commands are separate,
-explicit transaction boundaries and require their respective manifests,
-authorization, and safety gates.
+Keep the Windows Update worker alongside the application. The automated tests
+use fixtures and simulated sources. A passing test run does not establish
+hardware coverage or verify a live installation.
 
-The GUI can be built or launched with:
+## Build a portable package
+
+Run the following from the repository root with the SDK installed.
 
 ```powershell
-dotnet build src\SmartUpdate.Gui\SmartUpdate.Gui.csproj
-dotnet run --project src\SmartUpdate.Gui\SmartUpdate.Gui.csproj
+.\scripts\Publish-Portable.ps1 -Runtime win-x64 -Component Gui
 ```
 
-## Testing
+The script creates a self-contained folder under `bin/portable`.
+Keep all files together and launch `SmartUpdate.Gui.exe`.
+An SDK is unnecessary on the destination PC. Native x86 and ARM64 builds
+can be requested using `win-x86` and `win-arm64`. Each build requires separate
+hardware testing. Locally built preview packages have no publisher signature.
 
-Tests cover hardware-ID parsing, inventory normalization and grouping,
-classification, driver matching and decisions, discovery state propagation,
-application parsing and decisions, package validation, installation and
-recovery gates, WUA worker boundaries, CLI behavior, and GUI presentation.
-The normal suite uses fakes; it does not require internet access or modify
-drivers. A small number of Windows integration checks are opt-in and documented
-in the validation guide.
+## Engineering notes
 
-CI runs restore, Release build, and tests on `windows-latest`. Build output,
-IDE caches, and test result files are excluded by `.gitignore`.
+The desktop app hands installation decisions to Windows. Separate CLI and
+engine paths exist for explicitly authorized, validated INF packages, selected
+Windows Update transactions and MSI packages. A scan alone produces no
+installation authorization. General driver rollback remains unavailable.
 
-## Roadmap
+- [Scan architecture and data sources](docs/current-pipeline.md)
+- [Windows Update validation checklist](docs/wua-validation.md)
+- [Rollback research](docs/rollback-options.md)
+- [Contributing](CONTRIBUTING.md)
 
-1. Inventory — implemented.
-2. Driver matching — implemented.
-3. Update decision — implemented.
-4. Driver discovery — partially implemented; WUA is available, broader
-   supported sources are not.
-5. Driver intelligence — implemented as deterministic metadata evaluation.
-6. Package acquisition and validation — implemented with deliberate provider
-   and package-type limits.
-7. Installation — implemented for validated staged INF and selected WUA paths.
-8. Recovery/rollback — research and fail-closed boundary; generic rollback
-   remains planned.
-9. Application updates — partially implemented; discovery and MSI-only
-   installation are available.
-10. Orchestration and GUI — implemented as explicit, safety-gated clients.
-
-## Contributing
-
-Contributions are welcome, but changes should follow the existing boundaries.
-Compatibility decisions must remain deterministic and must stay in the matching
-engine. Providers should use reliable sources and must never fabricate
-candidates, versions, URLs, hashes, or availability. Unknown evidence should
-remain unknown. Behavior changes need tests using fakes or in-memory data.
-Installation changes must preserve explicit authorization, validation, device
-rechecks, cancellation, and no-automatic-reboot rules. Read the current
-pipeline document before changing scan composition.
+When contributing a device or source fix, add a test with synthetic IDs
+and the expected outcome. Keep unknown versions unknown and source failures
+visible. Please remove serial numbers, device instance paths and personal
+details from issue reports.
 
 ## License
 

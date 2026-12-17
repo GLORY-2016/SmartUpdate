@@ -31,7 +31,7 @@ public sealed class WinGetCliProvider : IWinGetProvider
             request.InstalledApplication?.Name;
         if (!string.IsNullOrWhiteSpace(query))
             arguments.Add(query);
-        arguments.Add("--accept-source-agreements");
+        // A read-only scan must not accept third-party terms on the user's behalf.
         arguments.Add("--disable-interactivity");
         try
         {

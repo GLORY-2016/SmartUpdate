@@ -23,10 +23,11 @@ public sealed class MicrosoftUpdateCatalogDiscoverySource : IDriverDiscoverySour
 
 public sealed class WindowsUpdateDriverDiscoverySource : IDriverDiscoverySource
 {
+    public const string Name = "Windows Update Agent";
     private readonly IMicrosoftDriverDiscoveryProvider _provider;
     public WindowsUpdateDriverDiscoverySource(IMicrosoftDriverDiscoveryProvider? provider = null) =>
         _provider = provider ?? new WindowsUpdateAgentProvider();
-    public string SourceName => "Windows Update Agent";
+    public string SourceName => Name;
 
     public async Task<DriverDiscoverySourceResult> DiscoverAsync(
         DriverDiscoveryRequest request, CancellationToken cancellationToken = default)

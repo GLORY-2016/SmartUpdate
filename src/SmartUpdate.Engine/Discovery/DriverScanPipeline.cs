@@ -38,7 +38,12 @@ public sealed class DriverScanPipeline
         }
 
         var operatingSystem = inventory.RawInventory.OperatingSystem;
-        var representative = ToIdentity(devices[0], operatingSystem);
+        // WUA searches the whole machine. A problem device with no identifying
+        // data must not invalidate the request for every subsequent device.
+        var representative = ToIdentity(devices.FirstOrDefault(device =>
+            device.HardwareIds.Count > 0 || device.CompatibleIds.Count > 0)
+            ?? devices.FirstOrDefault(device => !string.IsNullOrWhiteSpace(device.Manufacturer))
+            ?? devices[0], operatingSystem);
         var discovery = await new DriverDiscoveryEngine(_sources).DiscoverAsync(
             DriverDiscoveryRequest.From(representative), cancellationToken).ConfigureAwait(false);
         var matcher = new DriverMatchingEngine(new EmptyCandidateSource());
@@ -82,9 +87,7 @@ public sealed class DriverScanPipeline
     private static IEnumerable<IDriverDiscoverySource> DefaultSources() =>
         new IDriverDiscoverySource[]
         {
-            new WindowsUpdateDriverDiscoverySource(),
-            new MicrosoftUpdateCatalogDiscoverySource(),
-            new LenovoDriverDiscoverySource()
+            new WindowsUpdateDriverDiscoverySource()
         };
 
     private sealed class EmptyCandidateSource : IDriverCandidateSource

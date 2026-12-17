@@ -109,7 +109,9 @@ public sealed class DriverInstallationTests
     public async Task ScanCommandNeverCallsInstaller()
     {
         var installer = new RecordingInstaller();
-        var cli = new CliApplication(new EmptyCollector(), installer);
+        var collector = new EmptyCollector();
+        var cli = new CliApplication(collector, installer,
+            scanPipeline: new ScanPipeline(collector, driverSources: [], applicationSources: []));
 
         var exit = await cli.RunAsync(Array.Empty<string>());
 

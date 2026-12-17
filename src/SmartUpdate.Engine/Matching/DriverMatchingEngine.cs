@@ -142,6 +142,16 @@ public sealed class DriverMatchingEngine
             if (!string.IsNullOrWhiteSpace(device.Raw) &&
                 string.Equals(device.Raw, candidate.Raw, StringComparison.OrdinalIgnoreCase))
                 return ("ExactHardwareId", Weights["ExactHardwareId"], "Exact Hardware ID match.");
+        }
+
+        // Check the entire ID list for a literal match first. Windows lists
+        // specific IDs before shorter ones. PCI fallback rules are unsafe for
+        // USB composite interfaces or devices on different buses.
+        foreach (var device in deviceIds)
+        foreach (var candidate in candidateIds)
+        {
+            if (device.Bus != "PCI" || candidate.Bus != "PCI")
+                continue;
             if (Same(device, candidate, true, true, true, false))
             {
                 var hasRevision = !string.IsNullOrWhiteSpace(device.Revision) ||

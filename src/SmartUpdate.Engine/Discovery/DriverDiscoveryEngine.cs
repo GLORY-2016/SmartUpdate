@@ -51,10 +51,17 @@ public sealed class DriverDiscoveryEngine
             .Select(group => group.OrderBy(candidate => candidate.Source, StringComparer.OrdinalIgnoreCase).First())
             .ToArray();
 
-    private static string Identity(DriverCandidate candidate) =>
-        !string.IsNullOrWhiteSpace(candidate.PackageIdentity)
-            ? "package:" + candidate.PackageIdentity
-            : $"{candidate.InfName}|{candidate.Version}|{candidate.Provider}".ToUpperInvariant();
+    private static string Identity(DriverCandidate candidate)
+    {
+        // WUA often omits both INF and version. Two packages from one vendor
+        // must not collapse into a single offer for the entire computer.
+        if (!string.IsNullOrWhiteSpace(candidate.SourceIdentifier) &&
+            candidate.SourceType.Equals("OfficialMicrosoft", StringComparison.OrdinalIgnoreCase))
+            return $"wu:{candidate.SourceIdentifier}:{candidate.UpdateRevision}";
+        if (!string.IsNullOrWhiteSpace(candidate.PackageIdentity))
+            return "package:" + candidate.PackageIdentity;
+        return $"candidate:{candidate.SourceType}:{candidate.CandidateId}";
+    }
 
     private static DiscoveryStatus GetStatus(
         IReadOnlyList<DriverDiscoverySourceResult> results, IReadOnlyList<DriverCandidate> candidates)

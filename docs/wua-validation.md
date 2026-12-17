@@ -1,82 +1,68 @@
-# Windows Update Agent validation
+# Windows Update validation
 
-The WUA integration is Windows-only. Scanning remains read-only. An explicitly
-authorized Microsoft candidate may be installed through the isolated
-`SmartUpdate.WuaWorker.exe install <update-id>` command; the worker downloads
-and installs through documented WUA APIs, reports
-`IInstallationResult.RebootRequired`, and never restarts Windows.
+Run read-only checks as a standard user first. Keep the worker and its
+dependencies next to the desktop or CLI executable. Use the [build
+instructions](../README.md#build-and-test) from the repository root.
 
-## Build
+## Search checks
 
-From the repository root:
+1. Run a desktop scan or use the following CLI command.
 
-```powershell
-dotnet restore SmartUpdate.Engine.sln
-dotnet build SmartUpdate.Engine.sln --configuration Release
-```
+   ```powershell
+   dotnet run --project src\SmartUpdate.Cli --configuration Release --no-build -- scan
+   ```
 
-The build copies `SmartUpdate.WuaWorker.exe` beside both the CLI and GUI host
-assemblies. To use a specific worker executable, set the
-`SMARTUPDATE_WUA_WORKER` environment variable to its full path.
+2. Compare device names, installed versions, hardware IDs and problem codes
+   with Device Manager. Include a generic Microsoft display adapter, an
+   unknown device and a USB adapter where possible.
+3. Confirm that devices sharing a publisher can show different offers. Check
+   that a missing version never produces a newer-version claim. A missing
+   driver requires Windows Code 28.
+4. Review an offer. On supported Windows builds the desktop app opens
+   **Optional updates**. Other builds can open the main **Windows Update**
+   page. Opening Settings does not preselect or install a package.
+5. Run the separate Windows Update check. Compare titles and KB numbers
+   with Windows Settings. Policies, timing and applicability can affect the
+   results. Leave the Settings page without installing anything.
+6. In a test environment, check cancellation and an unavailable source.
+   An incomplete search must not report that the device is current.
+   Verify that an HTML report still opens offline and contains no device
+   instance paths or Windows serial numbers.
 
-## Run a real scan
+## What the worker knows
 
-Run from an elevated or standard PowerShell session as appropriate for the
-machine; installation is not performed by this command:
+The isolated worker uses [Windows Update Agent search
+criteria](https://learn.microsoft.com/windows/win32/api/wuapi/nf-wuapi-iupdatesearcher-search).
+It asks for uninstalled, visible updates of type `Driver` or, in a separate
+request, `Software`. Search result codes other than complete success are
+treated as unavailable.
 
-```powershell
-dotnet run --project src\SmartUpdate.Cli\SmartUpdate.Cli.csproj -- scan
-dotnet run --project src\SmartUpdate.Cli\SmartUpdate.Cli.csproj -- plan --output smartupdate-plan.json
-```
+Driver results include the Windows Update ID, revision, title and available
+hardware ID, provider, manufacturer, class and date. An update revision
+identifies a revision of the offer. It cannot establish the driver binary's
+version. The worker never parses a version out of a localized title.
+A matching offer does not prove that a driver is newer, that a rollback is
+available or that a third-party download is safe.
 
-Review the per-source status in the output. `Found`, `NotFound`,
-`SourceUnavailable`, `Timeout`, and `Cancelled` are distinct states. A
-timeout terminates only the WUA worker process tree.
+## Optional installation testing
 
-## Documented WUA driver properties
+On a disposable test system, check the **Update driver…** button for one
+eligible peripheral. A standard user must receive an explanation of the
+administrator requirement and can still open Optional updates. In the
+elevated native build, confirm only the named test device. Cancel once to
+verify there is no automatic installation. After a deliberate change,
+rescan and compare the driver and device status in Device Manager. Restart
+manually only if necessary. The old scan must no longer be actionable.
 
-The worker reads only properties documented by Microsoft for
-`IWindowsDriverUpdate` / `IWindowsDriverUpdateEntry`:
+Only test the separate privileged installation path in a disposable,
+snapshotted Windows VM or a recoverable test machine. Use one explicitly
+approved device and update at a time. Avoid firmware, production devices
+and unattended restarts.
 
-- `DriverHardwareID`
-- `DriverClass`
-- `DriverManufacturer`
-- `DriverModel`
-- `DriverProvider`
-- `DriverVerDate`
-- `DeviceProblemNumber`
-- `DeviceStatus`
-
-It also reads the documented base `IUpdate` identity, title, and
-`MoreInfoUrls` values. `DriverVerVersion` is not documented on these
-interfaces, so the worker does not read or infer it; candidate version remains
-unknown when WUA does not expose one. `DriverHardwareID` is normalized through
-the existing inventory hardware-ID parser while preserving the raw value in
-the normalized ID.
-
-## Manual verification
-
-Capture the command output and confirm:
-
-1. The worker executable exists beside the CLI output.
-2. Source status and warnings identify the actual WUA result.
-3. A WUA candidate with a hardware ID becomes a compatible match only when
-   the existing matching engine accepts that ID.
-4. A candidate without hardware IDs remains unknown.
-5. Scan-only validation downloads/installs nothing and Windows is not restarted.
-6. In a disposable VM, after confirming the candidate and all gates, an
-   `OfficialMicrosoft` execution uses the WUA worker rather than `pnputil`;
-   verify the result's reboot flag and manually restart only after recording the
-   audit output.
-
-If WUA is unavailable on the machine, record `SourceUnavailable` rather than
-interpreting it as `NotFound` or as evidence that no driver updates exist. 
-
-## Manual VM-first install validation
-
-Use a disposable, snapshotted Windows VM with network access and an elevated
-PowerShell session. Record the VM snapshot name, device instance ID, candidate
-update ID, authorization confirmation, pre-install device snapshot, worker
-output, post-install device snapshot, and `RebootRequired` value. Validate one
-device and one candidate at a time. Do not test first on a production device,
-do not substitute a guessed update ID, and do not allow unattended restart.
+Record the initial driver, problem code and update identity privately.
+Verify that the worker rejects ambiguous devices, incomplete WUA results,
+a changed revision and pending restarts. After an authorized installation,
+check the individual update result, the restart flag and the active driver
+in Device Manager. If a restart is required, restart manually and verify
+again. Restore the test snapshot when finished. Automated tests use
+fixtures and do not perform this live validation.

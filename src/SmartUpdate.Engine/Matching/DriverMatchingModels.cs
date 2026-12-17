@@ -22,6 +22,8 @@ public sealed record DriverCandidate(
 {
     public string SourceType { get; init; } = Source;
     public string? SourceIdentifier { get; init; }
+    public int? UpdateRevision { get; init; }
+    public string? UpdateTitle { get; init; }
     public Uri? SourceUrl { get; init; }
     public DateTimeOffset? PublishedDate { get; init; }
     public string? CatalogVersion { get; init; }

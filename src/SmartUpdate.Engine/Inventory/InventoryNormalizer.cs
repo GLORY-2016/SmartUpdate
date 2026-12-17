@@ -41,9 +41,11 @@ public sealed class InventoryNormalizer
     {
         var value = raw.Trim();
         var bus = value.Split('\\', 2)[0].ToUpperInvariant();
-        var match = Regex.Match(value, @"VEN[_-](?<vendor>[0-9A-F]{4}).*DEV[_-](?<device>[0-9A-F]{4})", RegexOptions.IgnoreCase);
+        var match = Regex.Match(value,
+            @"(?:VEN[_-](?<vendor>[0-9A-F]{4}).*DEV|VID[_-](?<vendor>[0-9A-F]{4}).*PID)[_-](?<device>[0-9A-F]{4})",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var subsystem = Regex.Match(value, @"SUBSYS[_-](?<subsystem>[0-9A-F]{8})", RegexOptions.IgnoreCase);
-        var revision = Regex.Match(value, @"REV[_-](?<revision>[0-9A-F]{1,2})", RegexOptions.IgnoreCase);
+        var revision = Regex.Match(value, @"REV[_-](?<revision>[0-9A-F]{1,4})", RegexOptions.IgnoreCase);
         var instance = value.Contains('\\') ? value[(value.IndexOf('\\') + 1)..] : null;
         return new NormalizedHardwareId(value, bus,
             MatchValue(match, "vendor"), MatchValue(match, "device"),
@@ -54,7 +56,16 @@ public sealed class InventoryNormalizer
     {
         if (string.IsNullOrWhiteSpace(raw))
             return (DriverDateKind.Missing, null);
-        if (!DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var date))
+        // Win32_PnPSignedDriver.DriverDate normally arrives in CIM_DATETIME
+        // format. Preserve the publisher's calendar date across time zones.
+        DateTime date;
+        if (raw.Length == 25 && raw[14] == '.' && raw[21] is '+' or '-')
+        {
+            if (!DateTime.TryParseExact(raw[..14], "yyyyMMddHHmmss", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out date))
+                return (DriverDateKind.Invalid, null);
+        }
+        else if (!DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out date))
             return (DriverDateKind.Invalid, null);
         if (date.Date == LegacyDriverDate)
             return (DriverDateKind.LegacyDefault, date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -115,6 +126,15 @@ public sealed class InventoryNormalizer
             return new("Firmware", "Candidate", "Firmware class or firmware-named device.");
         if (text.Contains("extension") || text.Contains("component"))
             return new("DriverExtensionComponent", "NotApplicable", "Driver extension/component.");
+        // A generic Windows driver can be the only thing keeping a physical
+        // adapter usable. The publisher does not identify the hardware.
+        if (device.ProblemCode is > 0 ||
+            string.Equals(device.PnpClass, "Display", StringComparison.OrdinalIgnoreCase) ||
+            device.HardwareIds.Any(id =>
+                id.Split('\\', 2)[0].ToUpperInvariant() is
+                    "PCI" or "USB" or "HID" or "HDAUDIO" or "INTELAUDIO" or "BTHENUM" or
+                    "BTHLEDEVICE" or "SD" or "SCSI" or "USBSTOR" or "DISPLAY" or "PCMCIA"))
+            return new("PhysicalHardware", "Candidate", "Physical bus identity or Windows problem code.");
         if (device.DriverProvider is "Microsoft" or "Microsoft Corporation")
             return new("WindowsBuiltIn", "NotApplicable", "Microsoft-provided system driver.");
         if (device.PnpClass is "System" or "SoftwareDevice")

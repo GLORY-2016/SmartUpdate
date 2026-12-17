@@ -1,106 +1,61 @@
-# Current production pipeline
+# How a scan works
 
-This document describes the implementation currently in the repository. The
-source code is authoritative; this file is not a design proposal.
+## Inventory and discovery
 
-## Call flow
+`ScanPipeline` in `src/SmartUpdate.Engine/Inventory` composes the hardware
+and application checks. The CLI uses it for `scan`, `app-scan` and `plan`.
+The desktop client presents device findings through `DriverDiagnostics`.
 
-```text
-CLI scan / CLI plan / CLI app-scan
-                 |
-GUI SmartUpdateUiService.ScanAsync
-                 |
-        ScanPipelineFactory.Create
-                 |
-             IScanPipeline
-                 |
-       ScanPipeline.RunAsync
-                 |
-  InventoryCollector.CollectAsync
-                 |
-  DriverScanPipeline.RunAsync
-                 |
- DriverDiscoveryEngine.DiscoverAsync
-   |             |              |
- WUA source   Catalog stub   Lenovo stub
-                 |
- DriverMatchingEngine.MatchDevice (per eligible device)
-                 |
- DriverUpdateDecisionEngine.Evaluate
-                 |
- DriverIntelligenceEngine.EvaluateAsync
-                 |
- ApplicationDiscoveryEngine.DiscoverAsync
-                 |
- ApplicationMatchingEngine -> ApplicationDecisionEngine
-                 |
- ApplicationIntelligenceEngine
-                 |
-             SystemScanResult
-                 |
- CLI formatting / GUI rendering / OrchestrationPlanBuilder
-```
+1. `WindowsInventoryCollector` joins Windows Plug and Play devices with
+   signed-driver records by device instance ID. A device still appears when
+   no driver record exists. `InventoryNormalizer` retains the original
+   hardware IDs, classifies the device and records Windows problem codes.
+2. `DriverScanPipeline` runs one machine-wide search using
+   `WindowsUpdateDriverDiscoverySource`. The representative device supplies
+   platform information. It does not limit the WUA query to a brand or model.
+   Offers from the same publisher remain distinct by update ID and revision.
+3. `DriverMatchingEngine` evaluates the returned candidates separately for
+   each eligible device. It checks the complete list of literal hardware IDs
+   before trying weaker PCI matches. It never treats equal vendor and product
+   numbers across different buses as a literal match.
+4. `DriverUpdateDecisionEngine` compares available versions.
+   `DriverIntelligenceEngine` evaluates risks separately. A missing version
+   leaves the version relationship unknown.
+5. The desktop client requests local application inventory with no online
+   application providers. The CLI can also query WinGet when available.
+   A WinGet result alone cannot trigger an application installation.
 
-## Entry points and composition
+## Device findings
 
-- `src\SmartUpdate.Cli\CliApplication.cs`
-  - `RunScanAsync`, `RunPlanAsync`, and `RunApplicationScanAsync` call the
-    injected `IScanPipeline`.
-- `src\SmartUpdate.Gui\SmartUpdateUiService.cs`
-  - `ScanAsync` calls the injected `IScanPipeline`.
-- `src\SmartUpdate.Engine\Inventory\ScanPipeline.cs`
-  - `IScanPipeline`, `ScanPipeline`, `SystemScanResult`, and
-    `ScanPipelineFactory` are the single composition point.
-  - The default collector is `WindowsInventoryCollector`.
-  - The default driver sources are created by `DriverScanPipeline`:
-    `WindowsUpdateDriverDiscoverySource`, the fail-closed Microsoft Update
-    Catalog adapter, and the fail-closed Lenovo adapter.
-  - Application sources are created by `ApplicationProviderFactory`.
+`DriverDiagnostics.Analyze` joins decisions with the inventory. Device
+Manager Code 28 indicates a missing driver. Other positive problem codes
+retain their Windows meaning. A device problem can coexist with an offer.
 
-## Processing stages
+The desktop view requires an exact hardware ID and a comparable higher
+version from the same provider for `Newer`. An exact Windows Update match
+without proof of a higher version can appear as `OfficialOffer`.
+`Unavailable`, `Uncertain` and `NoOffer` distinguish a failed search,
+insufficient evidence and a completed search with no matching upgrade.
+These findings grant no installation permissions.
 
-`ScanPipeline.RunAsync` first collects raw and normalized inventory. It then
-passes eligible normalized devices to `DriverScanPipeline`. That pipeline
-builds one representative discovery request, invokes
-`DriverDiscoveryEngine.DiscoverAsync` once for the configured sources, and
-matches the returned candidate set against each eligible device. Decisions and
-deterministic intelligence are evaluated after matching.
+## User actions and boundaries
 
-The same scan then runs `ApplicationDiscoveryEngine.DiscoverAsync`. Each
-installed normalized application is matched against the discovered candidates,
-evaluated by `ApplicationDecisionEngine`, and passed through
-`ApplicationIntelligenceEngine`. No source failure is converted into a
-no-update result.
+| Action | Implementation |
+| --- | --- |
+| Review drivers | `WindowsUpdateCenter.OpenSettings` opens Optional updates where supported, with Windows Update as the fallback. Windows controls the selection. |
+| Update one peripheral | After confirmation, `DeviceWizard` checks administrator rights, architecture, current PnP instance, hardware ID, device class and problem code. The native Windows wizard controls package selection. Critical devices and firmware are excluded. |
+| Check Windows updates | A separate `WindowsUpdateCenter.ScanAsync` call launches the worker in `software-scan` mode. |
+| Find support | A fixed list of official HTTPS portals is selected from PC and component evidence. Catalog searches use an escaped product-level hardware ID. No support website is scraped. |
+| Export HTML | `OfflineDriverReport` writes a script-free report with selected device fields and allowlisted links. It excludes serial numbers and device instance paths. |
+| Inspect a local folder | `LocalDriverFolder` scans bounded local directories for literal INF model IDs on the current architecture. Results are informational. |
+| Generate a CLI plan | `OrchestrationPlanBuilder` requires validated packages to create executable items. Discovery alone supplies none. |
 
-`CliApplication.RunPlanAsync` and
-`SmartUpdateUiService.BuildPlan` pass the scan's driver intelligence,
-application intelligence, and discovery result to `OrchestrationPlanBuilder`.
-Plan generation does not download or install packages.
+The old Microsoft Catalog and Lenovo adapters remain explicit unavailable
+stubs for compatibility tests. Neither is a default discovery source.
+`LocalInstalledDriverCandidateSource` is a test fixture. No local driver
+database is bundled.
 
-## Candidate sources
-
-Production driver sources are the three sources constructed in
-`DriverScanPipeline.DefaultSources`: WUA plus the two fail-closed adapters.
-`LocalInstalledDriverCandidateSource` exists only in
-`src\SmartUpdate.Engine\Matching\LocalInstalledDriverCandidateSource.cs` and
-is not referenced by the production scan pipeline.
-
-Tests use in-memory `IDriverDiscoverySource` implementations and injected
-`IScanPipeline` fakes. They do not use installed drivers as fabricated update
-candidates.
-
-## Honest states and limitations
-
-`DriverDiscoverySourceResult.Status` and
-`ApplicationDiscoveryResult.Status` remain source-scoped. `Found`,
-`NotFound`, `SourceUnavailable`, `Timeout`, `NetworkError`, and cancellation
-are preserved for callers. A scan can complete with zero candidates.
-
-The WUA source remains metadata-limited and all package acquisition,
-validation, installation, and recovery remain separate gated operations.
-The Catalog and Lenovo adapters intentionally return fail-closed unavailable
-states. This stage does not add providers, change WUA behavior, or fabricate
-candidate metadata.
-
-Future Stage B work is outside this document and must address only the WUA
-ground-truth/property validation requested for that stage.
+Explicit CLI installation paths are separate from the desktop review flow.
+They require their own authorization and validation. Generic rollback
+remains unavailable. See [Windows Update validation](wua-validation.md)
+and [rollback research](rollback-options.md).

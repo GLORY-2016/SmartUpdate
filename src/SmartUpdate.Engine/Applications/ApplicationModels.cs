@@ -147,7 +147,8 @@ public sealed class WinGetApplicationDiscoverySource : IApplicationDiscoverySour
                 Array.Empty<ApplicationCandidate>(), new[] { "WinGet discovery was cancelled." },
                 DateTimeOffset.UtcNow);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException
+            or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
             return ApplicationDiscoverySourceResult.Unavailable(Name,
                 $"WinGet source is unavailable: {ex.Message}");

@@ -87,8 +87,8 @@ public sealed class WindowsUpdateAgentProvider : IMicrosoftDriverDiscoveryProvid
                 new[] { "Windows Update Agent worker was cancelled or timed out." },
                 DateTimeOffset.UtcNow - started);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or
-            InvalidDataException or JsonException or System.ComponentModel.Win32Exception)
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or
+            UnauthorizedAccessException or InvalidDataException or JsonException or System.ComponentModel.Win32Exception)
         {
             return new(DiscoverySourceStatus.SourceUnavailable, Array.Empty<DriverCandidate>(),
                 new[] { $"Windows Update Agent is unavailable: {exception.Message}" },
@@ -98,8 +98,6 @@ public sealed class WindowsUpdateAgentProvider : IMicrosoftDriverDiscoveryProvid
 
     private static string? FindWorker()
     {
-        var configured = Environment.GetEnvironmentVariable("SMARTUPDATE_WUA_WORKER");
-        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return configured;
         var worker = Path.Combine(AppContext.BaseDirectory, "SmartUpdate.WuaWorker.exe");
         return File.Exists(worker) ? worker : null;
     }

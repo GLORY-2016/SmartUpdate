@@ -17,7 +17,9 @@ public sealed class SmartUpdateUiService
         IScanPipeline? scanPipeline = null)
     {
         _collector = collector ?? new WindowsInventoryCollector();
-        _scanPipeline = scanPipeline ?? ScanPipelineFactory.Create(_collector);
+        // Desktop scans inventory applications locally. WinGet discovery belongs to the CLI.
+        _scanPipeline = scanPipeline ?? new ScanPipeline(_collector,
+            applicationSources: [new WinGetApplicationDiscoverySource()]);
     }
 
     public async Task<UiScanResult> ScanAsync(CancellationToken cancellationToken = default)

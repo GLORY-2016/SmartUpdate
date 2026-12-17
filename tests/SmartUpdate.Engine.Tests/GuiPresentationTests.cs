@@ -12,6 +12,7 @@ using Xunit;
 
 namespace SmartUpdate.Engine.Tests;
 
+[Collection("WPF windows")]
 public sealed class GuiPresentationTests
 {
     [Fact]
