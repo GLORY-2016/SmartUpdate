@@ -30,6 +30,34 @@ public static class ApplicationIdentityNormalizer
             NormalizeDisplay(candidate.Architecture));
     }
 
+    public static bool HasMatchingDisplayName(NormalizedApplication installed,
+        ApplicationCandidate candidate) =>
+        InstalledDisplayKey(installed) is { Length: > 0 } key && key == DisplayKey(candidate.Name);
+
+    internal static string DisplayKey(string name) => NormalizeToken(NormalizeDisplay(name));
+
+    internal static string InstalledDisplayKey(NormalizedApplication installed) =>
+        NormalizeToken(InstalledDisplayName(installed));
+
+    internal static string InstalledDisplayName(NormalizedApplication installed)
+    {
+        var installedName = NormalizeDisplay(installed.ProductName);
+        installedName = Regex.Replace(installedName,
+            @"\s*\((?:x86|x64|arm64|32-bit|64-bit)(?:\s+edition)?\)\s*$", "",
+            RegexOptions.IgnoreCase);
+
+        // Uninstall entries commonly append their own version to the display
+        // name (for example, "7-Zip 26.02 (x64 edition)"). Remove that suffix
+        // only when it agrees with the separately inventoried installed version.
+        var versionSuffix = Regex.Match(installedName, @"\s+(\d+(?:\.\d+){0,3})$");
+        if (versionSuffix.Success && !string.IsNullOrWhiteSpace(installed.Version) &&
+            (installed.Version == versionSuffix.Groups[1].Value ||
+             installed.Version.StartsWith(versionSuffix.Groups[1].Value + ".", StringComparison.Ordinal)))
+            installedName = installedName[..versionSuffix.Index];
+
+        return installedName;
+    }
+
     public static NormalizedApplication Normalize(RawApplication application)
     {
         var name = NormalizeDisplay(application.Name);
@@ -108,7 +136,7 @@ public static class ApplicationIdentityNormalizer
     private static string? NormalizeOptional(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : NormalizeDisplay(value);
     private static string NormalizeToken(string? value) =>
-        Regex.Replace((value ?? string.Empty).ToUpperInvariant(), @"[^A-Z0-9]+", string.Empty);
+        Regex.Replace((value ?? string.Empty).ToUpperInvariant(), @"[^\p{L}\p{Nd}+#]+", string.Empty);
 }
 
 public sealed class ApplicationInventoryAdapter : IApplicationInventory

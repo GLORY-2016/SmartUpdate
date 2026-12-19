@@ -10,11 +10,15 @@ public sealed class WinGetCliProvider : IWinGetProvider
 
     public WinGetCliProvider(string? executable = null, TimeSpan? timeout = null)
     {
-        _executable = executable ?? "winget";
+        _executable = executable ?? WindowsAlias;
         _timeout = timeout ?? TimeSpan.FromSeconds(30);
     }
 
     public bool IsAvailable => ResolveExecutable(_executable) is not null;
+
+    internal static string WindowsAlias => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Microsoft", "WindowsApps", "winget.exe");
 
     public async Task<IReadOnlyList<ApplicationCandidate>> SearchAsync(
         ApplicationDiscoveryRequest request, CancellationToken cancellationToken = default)
@@ -26,25 +30,22 @@ public sealed class WinGetCliProvider : IWinGetProvider
         using var timeout = new CancellationTokenSource(_timeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, timeout.Token);
-        var arguments = new List<string> { "search" };
+        // Keep discovery incapable of executing an installer, even with a specific query.
+        var arguments = new List<string> { "list", "--upgrade-available" };
         var query = request.Query ?? request.InstalledApplication?.PackageManagerId ??
             request.InstalledApplication?.Name;
-        if (!string.IsNullOrWhiteSpace(query))
-            arguments.Add(query);
-        // A read-only scan must not accept third-party terms on the user's behalf.
+        IReadOnlyList<ApplicationCandidate> Filter(string output) =>
+            WinGetOutputParser.ParsePreview(output).Where(c => string.IsNullOrWhiteSpace(query) ||
+                c.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                c.CandidateId.Equals(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        arguments.AddRange(["--source", "winget"]);
         arguments.Add("--disable-interactivity");
         try
         {
-            // Newer WinGet builds support machine-readable output. Older builds
-            // reject the switch, so retry with the stable table format.
-            var machineArguments = arguments.Append("--output").Append("json").ToArray();
-            var machine = await RunAsync(executable, machineArguments, linked.Token).ConfigureAwait(false);
-            if (machine.ExitCode == 0)
-                return WinGetOutputParser.Parse(machine.Output);
             var table = await RunAsync(executable, arguments, linked.Token).ConfigureAwait(false);
             if (table.ExitCode != 0)
-                throw new IOException($"WinGet search failed with exit code {table.ExitCode}.");
-            return WinGetOutputParser.Parse(table.Output);
+                throw new IOException($"WinGet list failed (0x{table.ExitCode:X8}). Check App Installer, network and source agreements.");
+            return Filter(table.Output);
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested &&
             !cancellationToken.IsCancellationRequested)
@@ -53,28 +54,39 @@ public sealed class WinGetCliProvider : IWinGetProvider
         }
     }
 
-    private static async Task<(int ExitCode, string Output)> RunAsync(
+    internal static async Task<(int ExitCode, string Output)> RunAsync(
         string executable, IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo
         {
             FileName = executable, UseShellExecute = false,
-            RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+            RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using var process = new Process { StartInfo = start };
-        if (!process.Start()) throw new IOException("WinGet could not be started.");
+        try
+        {
+            if (!process.Start()) throw new IOException("WinGet could not be started.");
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new IOException($"WinGet could not be started (Windows error {ex.NativeErrorCode}).", ex);
+        }
         try
         {
             var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            _ = process.StandardError.ReadToEndAsync(cancellationToken);
+            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await errorTask.ConfigureAwait(false);
             return (process.ExitCode, await outputTask.ConfigureAwait(false));
         }
         catch
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
             throw;
         }
     }
@@ -102,7 +114,28 @@ public sealed class WinGetCliProvider : IWinGetProvider
 
 public static class WinGetOutputParser
 {
-    public static IReadOnlyList<ApplicationCandidate> Parse(string output)
+    public static IReadOnlyList<ApplicationCandidate> ParsePreview(string output)
+    {
+        var rows = Parse(output);
+        if (rows.Count == 0)
+        {
+            var trimmed = output.Trim();
+            if (trimmed is "[]" or "No available upgrade found." or "No applicable upgrade found." or
+                "No installed package found matching input criteria." or "Aucune mise à niveau disponible.")
+                return [];
+            throw new IOException("WinGet did not return a recognizable upgrade list. Check its output or update App Installer.");
+        }
+        if (rows.All(c => c.ReportedInstalledVersion is null))
+            throw new IOException("WinGet returned no available-version column.");
+        return rows.GroupBy(c => c.CandidateId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.Count() == 1 ? g.First() : g.First() with
+            {
+                ReportedInstalledVersion = null,
+                Warnings = ["Multiple installed versions. Review only."]
+            }).ToArray();
+    }
+
+    public static IReadOnlyList<ApplicationCandidate> Parse(string output, bool installedOnly = false)
     {
         if (string.IsNullOrWhiteSpace(output)) return Array.Empty<ApplicationCandidate>();
         var trimmed = output.Trim();
@@ -119,47 +152,64 @@ public static class WinGetOutputParser
                         : TryGetArray(document.RootElement, "Results", out var jsonResults)
                             ? jsonResults.EnumerateArray()
                             : Enumerable.Empty<JsonElement>();
-                return rows.Select(ParseJson).Where(candidate => candidate is not null)
+                return rows.Select(row => ParseJson(row, installedOnly)).Where(candidate => candidate is not null)
                     .Cast<ApplicationCandidate>().ToArray();
             }
             catch (JsonException) { }
         }
 
-        var lines = output.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+        output = System.Text.RegularExpressions.Regex.Replace(output, @"\x1B\[[0-9;?]*[A-Za-z]", "");
+        var lines = output.Split(new[] { "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.TrimEnd()).ToArray();
-        var separator = Array.FindIndex(lines, line => line.Count(c => c == '-') >= 3);
+        var separator = Array.FindIndex(lines, line => line.Length >= 3 && line.All(c => c == '-'));
         if (separator < 1) return Array.Empty<ApplicationCandidate>();
-        var headers = SplitColumns(lines[separator - 1]);
+        var headerLine = lines[separator - 1];
+        var headerMatches = System.Text.RegularExpressions.Regex.Matches(headerLine, @"\S+");
+        if (headerMatches.Count < 3) return Array.Empty<ApplicationCandidate>();
+        var headers = headerMatches.Select(match => match.Value).ToArray();
+        var starts = headerMatches.Select(match => match.Index).ToArray();
         var tableResults = new List<ApplicationCandidate>();
         foreach (var line in lines.Skip(separator + 1))
         {
-            var columns = SplitColumns(line);
-            if (columns.Count < 3) continue;
+            var columns = starts.Select((start, index) =>
+            {
+                var end = index + 1 < starts.Length ? starts[index + 1] : line.Length;
+                return start >= line.Length ? string.Empty : line[start..Math.Min(end, line.Length)].Trim();
+            }).ToArray();
+            if (columns.Length < 3) continue;
             var name = GetColumn(columns, headers, "Name", 0);
             var id = GetColumn(columns, headers, "Id", 1);
-            var version = GetColumn(columns, headers, "Version", 2);
+            var hasUpgrade = headers.Length >= 5 || headers.Length == 4 &&
+                !headers[3].Equals("Source", StringComparison.OrdinalIgnoreCase);
+            var version = installedOnly || !hasUpgrade ? columns[2] : columns[3];
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id) ||
-                string.IsNullOrWhiteSpace(version) || id.Contains("No package", StringComparison.OrdinalIgnoreCase))
+                string.IsNullOrWhiteSpace(version) || !WinGetPackageActions.ValidId(id) ||
+                version.Contains(' ') || version.Contains('…') || name.Contains('…'))
                 continue;
             tableResults.Add(new ApplicationCandidate(id, name, null, version,
                 ApplicationInstallerType.Unknown, "unknown", id, null, "WinGet", null,
-                Warnings: new[] { "WinGet metadata does not provide a trusted installer hash." }));
+                Warnings: new[] { "WinGet metadata does not provide a trusted installer hash." })
+                { ReportedInstalledVersion = installedOnly || hasUpgrade ? columns[2] : null });
         }
         return tableResults;
     }
 
-    private static ApplicationCandidate? ParseJson(JsonElement row)
+    private static ApplicationCandidate? ParseJson(JsonElement row, bool installedOnly)
     {
+        if (row.ValueKind != JsonValueKind.Object) return null;
         string? Value(string name) => row.TryGetProperty(name, out var value) &&
             value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         var id = Value("Id") ?? Value("id") ?? Value("PackageIdentifier") ?? Value("PackageId");
         var name = Value("Name") ?? Value("name") ?? Value("PackageName");
-        var version = Value("Version") ?? Value("version") ?? Value("LatestVersion");
+        var available = Value("AvailableVersion") ?? Value("Available") ?? Value("LatestVersion");
+        var installed = Value("InstalledVersion") ?? Value("Version") ?? Value("version");
+        var version = installedOnly ? installed : available ?? installed;
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name) ||
             string.IsNullOrWhiteSpace(version)) return null;
         return new ApplicationCandidate(id, name, Value("Publisher") ?? Value("publisher"),
             version, ApplicationIdentityNormalizer.ParseInstallerType(Value("InstallerType")),
-            Value("Architecture") ?? "unknown", id, null, "WinGet", null);
+            Value("Architecture") ?? "unknown", id, null, "WinGet", null)
+            { ReportedInstalledVersion = installedOnly || available != null ? installed : null };
     }
 
     private static bool TryGetArray(JsonElement element, string name, out JsonElement value)
@@ -179,16 +229,13 @@ public static class WinGetOutputParser
         return false;
     }
 
-    private static List<string> SplitColumns(string line) =>
-        line.Split(new[] { "  " }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(value => value.Trim()).ToList();
-
     private static string GetColumn(IReadOnlyList<string> columns, IReadOnlyList<string> headers,
         string header, int fallback)
     {
-        var index = headers.Select((value, index) => (value, index))
-            .FirstOrDefault(pair => pair.value.Equals(header, StringComparison.OrdinalIgnoreCase)).index;
-        return columns.ElementAtOrDefault(index >= 0 && index < columns.Count ? index : fallback) ?? "";
+        var index = Array.FindIndex(headers.ToArray(), value =>
+            value.Equals(header, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) index = fallback;
+        return index >= 0 && index < columns.Count ? columns[index] : "";
     }
 }
 

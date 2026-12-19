@@ -28,25 +28,50 @@ public sealed class ScanPipeline : IScanPipeline
             ApplicationProviderFactory.CreateDiscoverySources());
     }
 
-    public async Task<SystemScanResult> RunAsync(
+    public Task<SystemScanResult> RunAsync(CancellationToken cancellationToken = default) =>
+        RunWithProgressAsync(null, cancellationToken);
+
+    public async Task<SystemScanResult> RunWithProgressAsync(Action<string, int>? progress,
         CancellationToken cancellationToken = default)
     {
         var inventory = await _collector.CollectAsync(cancellationToken)
             .ConfigureAwait(false);
-        var drivers = await _drivers.RunAsync(inventory, cancellationToken)
-            .ConfigureAwait(false);
-        var applications = await _applications.DiscoverAsync(
-            new ApplicationDiscoveryRequest(), cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        progress?.Invoke("Matching inventory", 30);
+        var driverTask = _drivers.RunAsync(inventory, cancellationToken);
+        var applicationTask = _applications.DiscoverAsync(new ApplicationDiscoveryRequest(), cancellationToken);
+        if (!driverTask.IsCompleted || !applicationTask.IsCompleted)
+        {
+            progress?.Invoke("Checking update sources", 40);
+            await Task.WhenAny(driverTask, applicationTask).ConfigureAwait(false);
+            if (!driverTask.IsCompleted) progress?.Invoke("Waiting for drivers", 55);
+            if (!applicationTask.IsCompleted) progress?.Invoke("Waiting for applications", 55);
+        }
+        await Task.WhenAll(driverTask, applicationTask).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var applications = await applicationTask.ConfigureAwait(false);
+        var drivers = await driverTask.ConfigureAwait(false);
+        progress?.Invoke("Comparing versions", 65);
         var intelligence = new ApplicationIntelligenceEngine();
-        var decisions = inventory.NormalizedInventory.Applications
-            .SelectMany(installed =>
-            {
-                var matching = new ApplicationMatchingEngine().Match(installed, applications.Candidates);
-                var evaluated = new ApplicationDecisionEngine().Evaluate(matching);
-                return intelligence.Evaluate(evaluated).Decisions;
-            }).ToArray();
+        var matcher = new ApplicationMatchingEngine();
+        var evaluator = new ApplicationDecisionEngine();
+        var byId = applications.Candidates.ToLookup(c => c.PackageManagerId, StringComparer.OrdinalIgnoreCase);
+        var byName = applications.Candidates.ToLookup(c =>
+            ApplicationIdentityNormalizer.DisplayKey(c.Name), StringComparer.OrdinalIgnoreCase);
+        var evaluations = new List<ApplicationDecisionResult>();
+        foreach (var installed in inventory.NormalizedInventory.Applications)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var related = string.IsNullOrWhiteSpace(installed.PackageManagerIdentity)
+                ? byName[ApplicationIdentityNormalizer.InstalledDisplayKey(installed)]
+                    .Concat(byName[ApplicationIdentityNormalizer.DisplayKey(installed.ProductName)]).Distinct()
+                : byId[installed.PackageManagerIdentity];
+            evaluations.Add(evaluator.Evaluate(matcher.Match(installed, related)));
+        }
+        var decisions = evaluations.SelectMany(e => intelligence.Evaluate(e).Decisions).ToArray();
         return new SystemScanResult(inventory, drivers,
-            new ApplicationIntelligenceResult(decisions, decisions.Length), applications);
+            new ApplicationIntelligenceResult(decisions, decisions.Length), applications)
+            { ApplicationEvaluations = evaluations };
     }
 }
 
@@ -60,4 +85,7 @@ public sealed record SystemScanResult(
     SystemInventory Inventory,
     DriverScanPipelineResult Drivers,
     ApplicationIntelligenceResult ApplicationReport,
-    ApplicationDiscoveryResult ApplicationDiscovery);
+    ApplicationDiscoveryResult ApplicationDiscovery)
+{
+    public IReadOnlyList<ApplicationDecisionResult> ApplicationEvaluations { get; init; } = [];
+}

@@ -74,6 +74,39 @@ public sealed class ApplicationPipelineTests
     }
 
     [Fact]
+    public void WinGetUpgradeMatchesRegistryApplicationByExactNameWhenPackageIdIsUnknown()
+    {
+        var installed = ApplicationIdentityNormalizer.Normalize(
+            Raw("Contoso Tool", "Contoso", "1.0", null));
+        var candidate = new ApplicationCandidate("Contoso.Tool", "Contoso Tool", "Contoso", "2.0",
+            ApplicationInstallerType.Unknown, "unknown", "Contoso.Tool", null, "WinGet", null);
+
+        var result = new ApplicationDecisionEngine().Evaluate(
+            new ApplicationMatchingEngine().Match(installed, new[] { candidate }));
+
+        Assert.Equal(ApplicationDecisionState.Update, result.BestDecision?.State);
+        Assert.Equal("2.0", result.BestDecision?.Candidate.Version);
+        Assert.False(result.BestDecision!.EligibleForInstall);
+    }
+
+    [Fact]
+    public void WinGetUpgradeMatchesNameWithInstalledVersionAndArchitectureSuffix()
+    {
+        var installed = ApplicationIdentityNormalizer.Normalize(
+            Raw("7-Zip 26.02 (x64 edition)", "Igor Pavlov", "26.02.00.0", null));
+        var candidate = new ApplicationCandidate("7zip.7zip", "7-Zip", "Igor Pavlov", "26.04",
+            ApplicationInstallerType.Unknown, "unknown", "7zip.7zip", null, "WinGet", null);
+
+        var result = new ApplicationDecisionEngine().Evaluate(
+            new ApplicationMatchingEngine().Match(installed, new[] { candidate }));
+
+        Assert.Equal(ApplicationDecisionState.Update, result.BestDecision?.State);
+        Assert.Equal("26.04", result.BestDecision?.Candidate.Version);
+        Assert.False(result.BestDecision!.EligibleForInstall);
+        Assert.Contains("Review only", result.BestDecision.Explanation, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void ExecutableValidationFailsClosed()
     {
         var directory = CreateArtifactDirectory();

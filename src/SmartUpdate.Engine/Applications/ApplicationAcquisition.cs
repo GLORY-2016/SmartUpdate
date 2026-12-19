@@ -23,7 +23,9 @@ public sealed class ApplicationPackageAcquisitionEngine
     public async Task<ApplicationPackageAcquisitionResult> AcquireAsync(
         ApplicationCandidate candidate, CancellationToken cancellationToken = default)
     {
-        if (candidate.DownloadUri is null || !string.Equals(candidate.DownloadUri.Scheme, Uri.UriSchemeHttps,
+        if (candidate.DownloadUri is not { IsAbsoluteUri: true } ||
+            !string.IsNullOrEmpty(candidate.DownloadUri.UserInfo) || !string.IsNullOrEmpty(candidate.DownloadUri.Fragment) ||
+            !string.Equals(candidate.DownloadUri.Scheme, Uri.UriSchemeHttps,
                 StringComparison.OrdinalIgnoreCase))
             return Blocked(ApplicationPackageStatus.InvalidUrl, candidate, "Only HTTPS package URLs are accepted.");
         if (!_trustedHosts.Contains(candidate.DownloadUri.Host))
@@ -45,6 +47,7 @@ public sealed class ApplicationPackageAcquisitionEngine
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
             var token = linked?.Token ?? cancellationToken;
             var response = await _transport.DownloadAsync(candidate.DownloadUri, token).ConfigureAwait(false);
+            await using var content = response.Content;
             if (response.ContentLength is > 0 && response.ContentLength > _options.MaximumPackageSizeBytes)
                 return Blocked(ApplicationPackageStatus.SizeLimitExceeded, candidate, "Package exceeds size limit.");
             await using (var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
@@ -57,8 +60,7 @@ public sealed class ApplicationPackageAcquisitionEngine
                 {
                     total += read;
                     if (total > _options.MaximumPackageSizeBytes)
-                        return Cleanup(path, ApplicationPackageStatus.SizeLimitExceeded, candidate, provenance,
-                            "Package exceeds size limit.");
+                        throw new PackageTooLargeException();
                     await target.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
                 }
             }
@@ -72,6 +74,10 @@ public sealed class ApplicationPackageAcquisitionEngine
                     string.Join(" ", validation.Errors));
             return new ApplicationPackageAcquisitionResult(ApplicationPackageStatus.Downloaded, validation,
                 path, provenance, new[] { "Package staged and hash verified; it was not executed." });
+        }
+        catch (PackageTooLargeException)
+        {
+            return Cleanup(path, ApplicationPackageStatus.SizeLimitExceeded, candidate, provenance, "Package exceeds size limit.");
         }
         catch (OperationCanceledException)
         {
@@ -88,6 +94,8 @@ public sealed class ApplicationPackageAcquisitionEngine
             return Cleanup(path, ApplicationPackageStatus.Failed, candidate, provenance, ex.Message);
         }
     }
+
+    private sealed class PackageTooLargeException : Exception;
 
     private static ApplicationPackageAcquisitionResult Blocked(ApplicationPackageStatus status,
         ApplicationCandidate candidate, string message) =>

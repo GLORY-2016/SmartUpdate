@@ -5,7 +5,13 @@ public sealed record SystemInventory(
     DateTimeOffset CollectedAtUtc,
     RawInventory RawInventory,
     NormalizedInventory NormalizedInventory,
-    InventoryQualityReport QualityReport);
+    InventoryQualityReport QualityReport)
+{
+    public IReadOnlyList<string> CollectionWarnings { get; init; } = [];
+    // Null preserves the conservative all-or-nothing behavior of older snapshots.
+    public bool? ApplicationInventoryComplete { get; init; }
+    public int? UnreadableFileChecks { get; init; }
+}
 
 public sealed record RawInventory(
     OperatingSystemInfo OperatingSystem,
@@ -44,7 +50,11 @@ public sealed record RawApplication(
     string Name, string? Publisher, string? Version, string? InstallLocation,
     string? UninstallString, string RegistryView, string Architecture,
     string? InstallerType, string? PackageManagerIdentity, string? Source,
-    string RegistryKey, string RawDisplayName);
+    string RegistryKey, string RawDisplayName)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DisplayIcon { get; init; }
+}
 
 public sealed record NormalizedDevice(
     string DeviceInstanceId, string Name, string? PnpClass, string? Manufacturer,

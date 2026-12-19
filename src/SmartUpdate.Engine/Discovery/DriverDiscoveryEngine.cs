@@ -25,15 +25,22 @@ public sealed class DriverDiscoveryEngine
         if (request.HardwareIds.Count == 0 && request.CompatibleIds.Count == 0 &&
             string.IsNullOrWhiteSpace(request.Manufacturer))
             return Invalid(request, "No hardware IDs, compatible IDs, or manufacturer evidence.");
+        cancellationToken.ThrowIfCancellationRequested();
         if (_cache.TryGet(request, out var cached))
             return cached;
 
-        var results = new List<DriverDiscoverySourceResult>();
-        foreach (var source in _sources)
+        var results = await Task.WhenAll(_sources.Select(async source =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            results.Add(await source.DiscoverAsync(request, cancellationToken).ConfigureAwait(false));
-        }
+            try { return await source.DiscoverAsync(request, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException ||
+                ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                return new DriverDiscoverySourceResult(source.SourceName,
+                    ex is TimeoutException or OperationCanceledException ? DiscoverySourceStatus.Timeout :
+                    DiscoverySourceStatus.NetworkError, [], [ex.Message], TimeSpan.Zero);
+            }
+        })).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var candidates = Deduplicate(results.SelectMany(result => result.Candidates)).ToArray();
         var status = GetStatus(results, candidates);

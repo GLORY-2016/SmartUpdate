@@ -1,12 +1,13 @@
 # SmartUpdate
 
 SmartUpdate helps you diagnose driver problems on Windows PCs, including
-machines that have lost network access. The desktop interface and portable
-report are available in English, Arabic and French.
+machines that have lost network access. The main dashboard and offline driver
+report support English, Arabic and French. The new Maintenance window
+uses English.
 
 ![SmartUpdate desktop scan](docs/dashboard.png)
 
-**[Download SmartUpdate 0.2.0 for Windows x64](https://github.com/GLORY-2016/SmartUpdate/releases/download/v0.2.0/SmartUpdate-0.2.0-win-x64.exe)** · [Release notes and checksum](https://github.com/GLORY-2016/SmartUpdate/releases/tag/v0.2.0)
+**[Download SmartUpdate 0.3.0 for Windows x64](https://github.com/GLORY-2016/SmartUpdate/releases/download/v0.3.0/SmartUpdate-0.3.0-win-x64.exe)** · [Release notes and checksum](https://github.com/GLORY-2016/SmartUpdate/releases/tag/v0.3.0)
 
 **Windows 11 and compatible Windows 10 systems.** The current
 build targets .NET 10 and Windows build 17763 or later. Windows 7 and 8.1
@@ -29,8 +30,26 @@ unsigned. You can verify the SHA-256 against the checksum on GitHub Releases.
    driver in Windows Settings. Older builds may open the main Windows Update
    page. Windows controls the download, installation and restart prompts.
 4. Use the separate **Windows Update** check for software and system updates.
-   The applications view lists locally installed programs. Desktop scans
-   skip WinGet discovery and never upgrade apps automatically.
+   The applications view lists locally installed programs. The full scan
+   also checks WinGet. A scan never installs updates.
+
+## Maintenance
+
+Choose **Maintenance** in the top bar to review the current scan, or
+start with **Local scan** to skip both online update sources.
+
+- **Health & repair** lists device problems and missing file references.
+  Choose **Show related packages** to review matches found by the scan.
+- **Downloads** separates saving a package from updating one WinGet
+  application. Review the target and version before authorizing either.
+- **History** compares the current scan with up to 12 earlier scans stored
+  locally. Save a printable report for your records. This report contains
+  software names and versions, so review it before sharing.
+
+See [desktop maintenance](docs/maintenance.md) for repair options, file
+checks, supported catalogs and the limits of partial scans.
+
+## Reviewing a driver
 
 On eligible peripherals, **Update driver…** opens the [Windows driver
 wizard](https://learn.microsoft.com/windows/win32/api/newdev/nf-newdev-dishowupdatedevice).
@@ -90,7 +109,7 @@ dotnet run --project src\SmartUpdate.Gui --configuration Release --no-build
 ```
 
 The CLI also offers read-only scans and planning. Its application discovery
-can query WinGet when available. Desktop scans use local app inventory only.
+can query WinGet when available. Local scans skip application update discovery.
 
 ```powershell
 dotnet run --project src\SmartUpdate.Cli -- scan
@@ -113,7 +132,7 @@ download with `--verify-package` and check its exit code. Zero indicates
 that the dashboard, worker and notices were verified.
 
 For a GitHub release, match the desktop version with a tag such as
-`v0.2.0` and add the corresponding release notes under `docs/releases/`.
+`v0.3.0` and add the corresponding release notes under `docs/releases/`.
 The release workflow tests the source, builds the EXE on Windows and checks
 its checksum before publishing both files to the tagged release.
 
@@ -133,7 +152,7 @@ hardware testing. The Windows executable is currently unsigned.
 
 ## Engineering notes
 
-The desktop app hands installation decisions to Windows. Separate CLI and
+The desktop app requests confirmation before repairs and updates. Separate CLI and
 engine paths exist for explicitly authorized, validated INF packages, selected
 Windows Update transactions and MSI packages. A scan alone produces no
 installation authorization. General driver rollback remains unavailable.

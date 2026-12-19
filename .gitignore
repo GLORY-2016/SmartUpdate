@@ -2,6 +2,7 @@
 [Bb]in/
 [Oo]bj/
 .vs/
+artifacts/
 
 ## Visual Studio user files
 *.user

@@ -60,6 +60,7 @@ public sealed record ApplicationCandidate(
 {
     public IReadOnlyList<string> Warnings { get; init; } = Warnings ?? Array.Empty<string>();
     public ApplicationIdentity Identity => ApplicationIdentityNormalizer.FromCandidate(this);
+    public string? ReportedInstalledVersion { get; init; }
 }
 
 public sealed record ApplicationDiscoveryRequest(
@@ -179,9 +180,16 @@ public sealed class ApplicationDiscoveryEngine
     public async Task<ApplicationDiscoveryResult> DiscoverAsync(
         ApplicationDiscoveryRequest request, CancellationToken cancellationToken = default)
     {
-        var results = new List<ApplicationDiscoverySourceResult>();
-        foreach (var source in _sources)
-            results.Add(await source.DiscoverAsync(request, cancellationToken).ConfigureAwait(false));
+        var results = await Task.WhenAll(_sources.Select(async source =>
+        {
+            try { return await source.DiscoverAsync(request, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException ||
+                ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                return ApplicationDiscoverySourceResult.Unavailable(source.Name, ex.Message);
+            }
+        })).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         var candidates = results.SelectMany(result => result.Candidates)
             .GroupBy(candidate => candidate.CandidateId, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderBy(candidate => candidate.Source,
@@ -189,7 +197,7 @@ public sealed class ApplicationDiscoveryEngine
             .OrderBy(candidate => candidate.CandidateId, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var status = candidates.Length > 0 ? ApplicationSourceStatus.Found :
-            results.Any(result => result.Status == ApplicationSourceStatus.SourceUnavailable)
+            results.Length == 0 || results.Any(result => result.Status != ApplicationSourceStatus.NotFound)
                 ? ApplicationSourceStatus.SourceUnavailable : ApplicationSourceStatus.NotFound;
         return new ApplicationDiscoveryResult(status, request.InstalledApplication, candidates, results,
             results.SelectMany(result => result.Warnings).ToArray());
@@ -233,13 +241,21 @@ public sealed class ApplicationMatchingEngine
     {
         var installedIdentity = ApplicationIdentityNormalizer.FromNormalized(installed);
         var candidateIdentity = candidate.Identity;
-        if (!string.Equals(installedIdentity.CanonicalId, candidateIdentity.CanonicalId,
-                StringComparison.OrdinalIgnoreCase))
+        var identityMatches = string.Equals(installedIdentity.CanonicalId, candidateIdentity.CanonicalId,
+            StringComparison.OrdinalIgnoreCase);
+        // Registry inventory does not expose WinGet's package ID. When it is
+        // absent, use an exact normalized display-name match, then still enforce
+        // publisher and architecture checks below.
+        if (!identityMatches && string.IsNullOrWhiteSpace(installedIdentity.PackageManagerId))
+            identityMatches = ApplicationIdentityNormalizer.HasMatchingDisplayName(installed, candidate);
+        if (!identityMatches)
             return new(candidate.CandidateId, ApplicationMatchCategory.Incompatible, 0, 0,
                 "Application identity does not match.", candidate);
         var score = 60;
         var explanation = "Deterministic application identity match.";
-        if (!string.IsNullOrWhiteSpace(installed.Publisher) &&
+        var unverifiedPublisher = string.IsNullOrWhiteSpace(candidate.Publisher) &&
+            candidate.Source.Equals("WinGet", StringComparison.OrdinalIgnoreCase);
+        if (!unverifiedPublisher && !string.IsNullOrWhiteSpace(installed.Publisher) &&
             !string.Equals(installed.Publisher, candidate.Publisher, StringComparison.OrdinalIgnoreCase))
             return new(candidate.CandidateId, ApplicationMatchCategory.Incompatible, 0, 0,
                 "Publisher does not match.", candidate);
@@ -255,6 +271,9 @@ public sealed class ApplicationMatchingEngine
             string.Equals(installed.PackageManagerIdentity, candidate.PackageManagerId,
                 StringComparison.OrdinalIgnoreCase))
             score += 15;
+        if (unverifiedPublisher)
+            return new(candidate.CandidateId, ApplicationMatchCategory.Weak, 50, 0.5,
+                "WinGet did not report a publisher. Review only.", candidate);
         var category = score >= 90 ? ApplicationMatchCategory.Exact :
             score >= 75 ? ApplicationMatchCategory.Strong : ApplicationMatchCategory.Weak;
         return new(candidate.CandidateId, category, score, score / 100d, explanation, candidate);
@@ -339,11 +358,15 @@ public sealed class ApplicationDecisionEngine
                     ApplicationVersionRelationship.Older => ApplicationDecisionState.Downgrade,
                     _ => ApplicationDecisionState.Unknown
                 };
+            var explanation = state == ApplicationDecisionState.Update
+                ? eligible
+                    ? "A newer candidate matched this application and passed package verification gates."
+                    : "A newer candidate matched this application, but its installer package is not sufficiently verified for automatic installation. Review only."
+                : "Candidate did not pass deterministic update gates.";
             return new ApplicationDecision(match.CandidateId, state, relationship,
-                state == ApplicationDecisionState.Update ? ApplicationRisk.Low : ApplicationRisk.Unknown,
-                eligible, state == ApplicationDecisionState.Update
-                    ? "Candidate is newer, identity-matched, hash-bound, and supported."
-                    : "Candidate did not pass deterministic update gates.", match.Candidate);
+                state == ApplicationDecisionState.Update && eligible
+                    ? ApplicationRisk.Low : ApplicationRisk.Unknown,
+                eligible, explanation, match.Candidate);
         }).ToArray();
         return new ApplicationDecisionResult(result, decisions,
             decisions.FirstOrDefault(decision => decision.State == ApplicationDecisionState.Update));

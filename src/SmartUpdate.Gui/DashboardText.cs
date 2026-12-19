@@ -24,6 +24,8 @@ internal static class DashboardText
 
     private static readonly Dictionary<string, (string English, string Arabic, string French)> Strings = new()
     {
+        ["Maintenance"] = ("Maintenance", "الصيانة", "Maintenance"),
+        ["MaintenanceHint"] = ("Local scan, repairs, downloads and history (English)", "الفحص المحلي والإصلاح والتنزيلات والسجل (بالإنجليزية)", "Analyse locale, réparations, téléchargements et historique (en anglais)"),
         ["ScanPage"] = ("Scan", "الفحص", "Analyse"),
         ["Drivers"] = ("Drivers", "التعريفات", "Pilotes"),
         ["Apps"] = ("Applications", "التطبيقات", "Applications"),

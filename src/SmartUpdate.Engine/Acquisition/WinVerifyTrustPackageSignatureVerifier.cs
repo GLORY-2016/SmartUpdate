@@ -14,25 +14,51 @@ internal sealed class WinVerifyTrustApi : IWinVerifyTrustApi
 {
     private static Guid GenericVerifyAction = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
-    public int Verify(string filePath)
+    public int Verify(string filePath) => Verify(filePath, out _);
+
+    public int Verify(string filePath, out string? publisher)
     {
+        publisher = null;
         if (!OperatingSystem.IsWindows())
             return unchecked((int)0x80004001);
-        var fileInfo = new WinTrustFileInfo(filePath);
-        var data = new WinTrustData(fileInfo);
+        using var fileInfo = new WinTrustFileInfo(filePath);
+        var data = new WinTrustData(fileInfo) { dwStateAction = 1 };
         try
         {
-            return WinVerifyTrust(IntPtr.Zero, ref GenericVerifyAction, ref data);
+            var status = WinVerifyTrust(new IntPtr(-1), ref GenericVerifyAction, data);
+            if (status != 0 || data.hWVTStateData == IntPtr.Zero) return status;
+            var provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+            var signer = provider == IntPtr.Zero ? IntPtr.Zero : WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+            var leaf = signer == IntPtr.Zero ? IntPtr.Zero : WTHelperGetProvCertFromChain(signer, 0);
+            if (leaf != IntPtr.Zero)
+            {
+                // CRYPT_PROVIDER_CERT begins with DWORD cbStruct followed by aligned PCCERT_CONTEXT.
+                var context = Marshal.ReadIntPtr(leaf, IntPtr.Size);
+                if (context != IntPtr.Zero)
+                {
+                    using var cert = new X509Certificate2(context);
+                    publisher = cert.GetNameInfo(X509NameType.SimpleName, false);
+                }
+            }
+            return status;
         }
         finally
         {
+            data.dwStateAction = 2;
+            WinVerifyTrust(new IntPtr(-1), ref GenericVerifyAction, data);
             data.Dispose();
         }
     }
 
+    [DllImport("wintrust.dll")]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+    [DllImport("wintrust.dll")]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr provider, uint index, bool counterSigner, uint counterIndex);
+    [DllImport("wintrust.dll")]
+    private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer, uint index);
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int WinVerifyTrust(
-        IntPtr hwnd, ref Guid actionId, ref WinTrustData data);
+        IntPtr hwnd, ref Guid actionId, [In, Out] WinTrustData data);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private sealed class WinTrustFileInfo : IDisposable
@@ -60,7 +86,7 @@ internal sealed class WinVerifyTrustApi : IWinVerifyTrustApi
         public int dwStateAction;
         public IntPtr hWVTStateData;
         public IntPtr pwszURLReference;
-        public int dwProvFlags = 0x00000010;
+        public int dwProvFlags = 0x00000080; // WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
         public int dwUIContext;
 
         public WinTrustData(WinTrustFileInfo fileInfo)

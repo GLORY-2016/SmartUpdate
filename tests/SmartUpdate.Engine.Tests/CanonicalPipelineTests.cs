@@ -33,7 +33,7 @@ public sealed class CanonicalPipelineTests
     public async Task GuiScanUsesTheInjectedCanonicalPipeline()
     {
         var spy = new SpyPipeline();
-        var service = new SmartUpdateUiService(new EmptyCollector(), spy);
+        var service = new SmartUpdateUiService(new EmptyCollector(), spy, new MemorySnapshotStore());
 
         await service.ScanAsync();
 
@@ -65,5 +65,11 @@ public sealed class CanonicalPipelineTests
                 Array.Empty<RawDevice>(),
                 Array.Empty<RawApplication>(),
                 DateTimeOffset.UtcNow));
+    }
+
+    private sealed class MemorySnapshotStore : IInventorySnapshotStore
+    {
+        public Task<string> SaveAsync(SystemInventory inventory, CancellationToken cancellationToken = default) =>
+            Task.FromResult("memory://scan");
     }
 }

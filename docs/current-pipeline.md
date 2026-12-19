@@ -21,9 +21,15 @@ The desktop client presents device findings through `DriverDiagnostics`.
 4. `DriverUpdateDecisionEngine` compares available versions.
    `DriverIntelligenceEngine` evaluates risks separately. A missing version
    leaves the version relationship unknown.
-5. The desktop client requests local application inventory with no online
-   application providers. The CLI can also query WinGet when available.
-   A WinGet result alone cannot trigger an application installation.
+5. A full scan runs WinGet discovery alongside driver discovery using
+   `winget list --upgrade-available`. A local maintenance scan skips both
+   online sources. Discovery never authorizes installation.
+6. The desktop client checks local paths and records a snapshot for
+   comparison. Incomplete inventories limit which changes can be inferred.
+   Stored scans cannot provide installation or download instructions.
+7. **Update app** requires explicit approval and a fresh match for one
+   WinGet ID, installed version and target version. The client checks the
+   installed version again when WinGet finishes.
 
 ## Device findings
 

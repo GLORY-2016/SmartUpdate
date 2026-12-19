@@ -12,7 +12,7 @@ using SmartUpdate.Engine.Orchestration;
 
 namespace SmartUpdate.Gui;
 
-public sealed class MainViewModel : NotifyObject
+public sealed partial class MainViewModel : NotifyObject
 {
     private readonly SmartUpdateUiService _service;
     private readonly IUiDialogService _dialog;
@@ -28,17 +28,20 @@ public sealed class MainViewModel : NotifyObject
     private int _progressPercent;
     private string _progressText = "Ready";
     private string _auditJson = "[]";
+    private string _snapshotText = "Your scan history is stored on this device.";
 
     public MainViewModel(SmartUpdateUiService service, IUiDialogService? dialog = null)
     {
         _service = service;
         _dialog = dialog ?? new WpfUiDialogService();
-        ScanCommand = new AsyncCommand(ScanAsync);
-        GeneratePlanCommand = new AsyncCommand(GeneratePlanAsync, () => _scan is not null);
+        ScanCommand = new AsyncCommand(() => ScanAsync(false), () => !IsBusy);
+        GeneratePlanCommand = new AsyncCommand(GeneratePlanAsync, () => !IsBusy && _scan is { LocalOnly: false });
         ExecutePlanCommand = new AsyncCommand(ExecutePlanAsync,
-            () => _plan is { ComponentCount: > 0, IsBlocked: false } && _plan.ValidateIntegrity());
+            () => !IsBusy && _plan is { ComponentCount: > 0, IsBlocked: false } && _plan.ValidateIntegrity());
         CancelCommand = new AsyncCommand(CancelAsync, () => IsBusy);
         ExportAuditJsonCommand = new AsyncCommand(ExportAuditJsonAsync);
+        InitializeMaintenance();
+        InitializeWorkspace();
     }
 
     public ICommand ScanCommand { get; }
@@ -47,6 +50,7 @@ public sealed class MainViewModel : NotifyObject
     public ICommand CancelCommand { get; }
     public ICommand ExportAuditJsonCommand { get; }
     public ObservableCollection<DriverRow> Drivers { get; } = new();
+    public ObservableCollection<DeviceRow> Devices { get; } = new();
     public ObservableCollection<ApplicationRow> Applications { get; } = new();
     public ObservableCollection<string> SafetyMessages { get; } = new();
     public ObservableCollection<string> PlanWarnings { get; } = new();
@@ -65,6 +69,7 @@ public sealed class MainViewModel : NotifyObject
     public int ProgressPercent { get => _progressPercent; private set => Set(ref _progressPercent, value); }
     public string ProgressText { get => _progressText; private set => Set(ref _progressText, value); }
     public string AuditJson { get => _auditJson; private set => Set(ref _auditJson, value); }
+    public string SnapshotText { get => _snapshotText; private set => Set(ref _snapshotText, value); }
     public int BlockedComponentCount { get; private set; }
     public string ExecutePlanText { get; private set; } = "Execute plan (explicit confirmation required)";
     public int DeviceCount => _scan?.Inventory.QualityReport.TotalDevices ?? 0;
@@ -77,63 +82,125 @@ public sealed class MainViewModel : NotifyObject
     public int ActionableUpdateCount => ActionableDriverUpdateCount + ActionableApplicationUpdateCount;
     public string WindowsSummary => _scan?.Inventory.RawInventory.OperatingSystem.Caption ?? "Unknown";
     public string Architecture => _scan?.Inventory.RawInventory.OperatingSystem.Architecture ?? "Unknown";
+    public string ProcessorSummary => _scan?.Inventory.RawInventory.Hardware.Processor ?? "Not reported";
+    public string MemorySummary => _scan?.Inventory.RawInventory.Hardware.TotalMemoryBytes is long bytes
+        ? $"{bytes / 1024d / 1024 / 1024:0.#} GB" : "Not reported";
+    public string BiosSummary => _scan?.Inventory.RawInventory.Hardware.BiosVersion ?? "Not reported";
     public string HardwareSummary => _scan is null ? "Unknown" :
         $"{_scan.Inventory.RawInventory.Hardware.Manufacturer ?? "Unknown"} {_scan.Inventory.RawInventory.Hardware.Model ?? string.Empty}".Trim();
 
-    private async Task ScanAsync() =>
+    private async Task ScanAsync(bool localOnly) =>
         await RunOperationAsync(async cancellationToken =>
         {
-            StatusText = "Scanning read-only inventory...";
-            AddAudit("Scan started.");
-            var progress = new Progress<UiProgress>(UpdateProgress);
-            _scan = await _service.ScanAsync(progress, cancellationToken);
-            Drivers.Clear();
-            foreach (var evaluation in _scan.Drivers.Intelligence.Evaluations)
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            StatusText = localOnly ? "Scanning locally…" : "Scanning inventory and update sources…";
+            AddAudit(StatusText);
+            var progress = new Progress<UiProgress>(p =>
             {
-                var best = evaluation.BestDecision;
-                Drivers.Add(new DriverRow(
-                    evaluation.DecisionEvaluation.MatchResult.Device.Name ?? "Unknown",
-                    evaluation.DecisionEvaluation.MatchResult.Device.PnpClass ?? "Unknown",
-                    evaluation.DecisionEvaluation.MatchResult.InstalledDriver.Driver?.Version ?? "Unknown",
-                    best?.Decision.Candidate.Version ?? "None",
-                    UiStateFormatter.DriverState(evaluation),
-                    best?.RiskLevel.ToString() ?? "Unknown",
-                    best?.Importance.ToString() ?? "Unknown",
-                    best is null ? evaluation.Reason ?? "No actionable candidate." : best.Explanation));
-            }
-            Applications.Clear();
-            foreach (var application in _scan.Inventory.NormalizedInventory.Applications)
-                Applications.Add(new ApplicationRow(application.ProductName, application.Publisher ?? "Unknown",
-                    application.Version ?? "Unknown",
-                    UiStateFormatter.ApplicationState(_scan.ApplicationDiscovery.Status),
-                    application.Source ?? "Registry",
-                    UiStateFormatter.ApplicationSafety(_scan.ApplicationDiscovery.Status)));
-            SourceStatuses.Clear();
-            foreach (var source in _scan.Drivers.SourceResults)
-                SourceStatuses.Add(new SourceStatusRow(source.SourceName,
-                    UiStateFormatter.DriverSourceState(source.Status),
-                    UiStateFormatter.SourceBadge(source.Status)));
-            foreach (var source in _scan.ApplicationDiscovery.Sources)
-                SourceStatuses.Add(new SourceStatusRow(source.SourceName,
-                    UiStateFormatter.ApplicationSourceState(source.Status),
-                    UiStateFormatter.SourceBadge(source.Status)));
-            SafetyMessages.Clear();
-            SafetyMessages.Add($"Application discovery: {UiStateFormatter.ApplicationState(_scan.ApplicationDiscovery.Status)}. No candidates were fabricated.");
-            SafetyMessages.Add("Normal scanning does not download, execute, install, or reboot.");
-            SafetyMessages.Add($"{_scan.Drivers.Intelligence.CandidatesEvaluated} driver candidates were evaluated; this is not an update count.");
-            LastScanText = $"Last scan: {_scan.Inventory.CollectedAtUtc:u}";
-            StatusText = "Scan completed. No installation was attempted.";
-            OnPropertyChanged(nameof(DeviceCount));
-            OnPropertyChanged(nameof(DriverManagedDeviceCount));
-            OnPropertyChanged(nameof(ActionableDriverUpdateCount));
-            OnPropertyChanged(nameof(InstalledApplicationCount));
-            OnPropertyChanged(nameof(ActionableApplicationUpdateCount));
-            OnPropertyChanged(nameof(ActionableUpdateCount));
-            OnPropertyChanged(nameof(WindowsSummary));
-            OnPropertyChanged(nameof(Architecture));
-            OnPropertyChanged(nameof(HardwareSummary));
-            ((AsyncCommand)GeneratePlanCommand).RaiseCanExecuteChanged();
+                if (_operationCancellation?.Token == cancellationToken) UpdateProgress(p);
+            });
+            IsTransfer = true;
+            var scan = await _service.ScanAsync(progress, cancellationToken, localOnly);
+            cancellationToken.ThrowIfCancellationRequested();
+            LoadScan(scan, clock.Elapsed);
         });
+
+    internal UiScanResult? CurrentScan => _scan;
+
+    internal void LoadScan(UiScanResult scan, TimeSpan? elapsed)
+    {
+        var localOnly = scan.LocalOnly;
+        _scan = scan;
+        ResetSearch();
+        SelectedDevice = null;
+        SnapshotText = _service.SnapshotStatus;
+        Devices.Clear();
+        foreach (var device in _scan.Inventory.NormalizedInventory.Devices)
+            Devices.Add(new DeviceRow(device.Name, device.PnpClass ?? "Other",
+                device.Manufacturer ?? "Unknown", device.Driver.Provider ?? "Unknown",
+                device.Driver.Version ?? "Unknown", device.Driver.Status ?? "Unknown",
+                device.Classification.Updateability, device.HardwareIds.FirstOrDefault()));
+        Drivers.Clear();
+        foreach (var evaluation in _scan.Drivers.Intelligence.Evaluations)
+        {
+            var best = evaluation.BestDecision;
+            var discovered = evaluation.Decisions.FirstOrDefault(decision =>
+                decision.Decision.Compatibility == SmartUpdate.Engine.Matching.CompatibilityStatus.Compatible);
+            Drivers.Add(new DriverRow(
+                evaluation.DecisionEvaluation.MatchResult.Device.Name ?? "Unknown",
+                evaluation.DecisionEvaluation.MatchResult.Device.PnpClass ?? "Unknown",
+                evaluation.DecisionEvaluation.MatchResult.InstalledDriver.Driver?.Version ?? "Unknown",
+                best?.Decision.Candidate.Version ?? discovered?.Decision.Candidate.Version ?? "Unknown",
+                localOnly ? "Not checked" : evaluation.Decisions.Count == 0 && _scan.Drivers.Discovery?.Status == DiscoveryStatus.SourceUnavailable
+                    ? "Source unavailable" : UiStateFormatter.DriverState(evaluation),
+                best?.RiskLevel.ToString() ?? discovered?.RiskLevel.ToString() ?? "Unknown",
+                best?.Importance.ToString() ?? discovered?.Importance.ToString() ?? "Unknown",
+                best?.Explanation ?? discovered?.Explanation ?? evaluation.Reason ?? "No candidate discovered."));
+        }
+        Applications.Clear();
+        foreach (var evaluation in _scan.ApplicationEvaluations)
+        {
+            var application = evaluation.MatchResult.Installed;
+            var decision = UiStateFormatter.RelevantApplicationDecision(evaluation);
+            Applications.Add(new ApplicationRow(application.ProductName,
+                application.Publisher ?? "Unknown", application.Version ?? "Unknown",
+                localOnly ? "Not checked" : decision is null
+                    ? UiStateFormatter.ApplicationStateWithoutMatch(_scan.ApplicationDiscovery.Status)
+                    : UiStateFormatter.FormatApplicationDecision(decision.State),
+                decision?.Candidate.Source ?? application.Source ?? "Registry",
+                decision?.Candidate.Version ?? "—",
+                localOnly ? "Local scan only" : decision?.Explanation ?? UiStateFormatter.ApplicationSafety(_scan.ApplicationDiscovery.Status)));
+        }
+        SourceStatuses.Clear();
+        SourceStatuses.Add(_scan.Inventory.CollectionWarnings.Count > 0
+            ? new SourceStatusRow("Local inventory", "Partial inventory", "CHECK ACTIVITY")
+            : new SourceStatusRow("Local inventory", "Collected", "READY"));
+        var unreadable = _scan.Inventory.UnreadableFileChecks ?? 0;
+        SourceStatuses.Add(new SourceStatusRow("Local file checks",
+            $"{_scan.CheckedPaths - unreadable} of {_scan.CheckedPaths} paths checked",
+            unreadable > 0 ? "PARTIAL" : "READY"));
+        if (localOnly)
+            SourceStatuses.Add(new SourceStatusRow("Windows Update and WinGet", "Local scan only", "NOT CHECKED"));
+        foreach (var warning in _scan.Inventory.CollectionWarnings)
+            AddAudit(warning, AuditSeverity.Warning);
+        foreach (var source in _scan.Drivers.SourceResults)
+            SourceStatuses.Add(new SourceStatusRow(source.SourceName,
+                UiStateFormatter.DriverSourceState(source.Status),
+                UiStateFormatter.SourceBadge(source.Status)));
+        foreach (var source in _scan.ApplicationDiscovery.Sources)
+            SourceStatuses.Add(new SourceStatusRow(source.SourceName,
+                UiStateFormatter.ApplicationSourceState(source.Status),
+                UiStateFormatter.SourceBadge(source.Status)));
+        SafetyMessages.Clear();
+        SafetyMessages.Add(localOnly ? "Local scan only. Run a full scan to check for updates." :
+            $"Application discovery: {UiStateFormatter.ApplicationState(_scan.ApplicationDiscovery.Status)}.");
+        SafetyMessages.Add("Normal scanning does not download, execute, install, or reboot.");
+        SafetyMessages.Add($"{_scan.Drivers.Intelligence.CandidatesEvaluated} driver candidates were evaluated; this is not an update count.");
+        LastScanText = $"{(localOnly ? "Local" : "Full")} scan · {_scan.Inventory.CollectedAtUtc.ToLocalTime():g}" +
+            (elapsed.HasValue ? $" · {elapsed.Value.TotalSeconds:0.0} s" : "");
+        RefreshMaintenance(_scan);
+        RefreshWorkspace(_scan);
+        ProgressPercent = 100;
+        StatusText = (PartialScan ? "Partial scan" : "Scan complete") +
+            $" · {Findings.Count} health notes · {Offers.Count} download options";
+        AddAudit(StatusText);
+        foreach (var warning in _scan.ApplicationDiscovery.Warnings.Concat(
+            _scan.Drivers.SourceResults.SelectMany(s => s.Warnings)))
+            AddAudit(warning, AuditSeverity.Warning);
+        OnPropertyChanged(nameof(DeviceCount));
+        OnPropertyChanged(nameof(DriverManagedDeviceCount));
+        OnPropertyChanged(nameof(ActionableDriverUpdateCount));
+        OnPropertyChanged(nameof(InstalledApplicationCount));
+        OnPropertyChanged(nameof(ActionableApplicationUpdateCount));
+        OnPropertyChanged(nameof(ActionableUpdateCount));
+        OnPropertyChanged(nameof(WindowsSummary));
+        OnPropertyChanged(nameof(Architecture));
+        OnPropertyChanged(nameof(HardwareSummary));
+        OnPropertyChanged(nameof(ProcessorSummary));
+        OnPropertyChanged(nameof(MemorySummary));
+        OnPropertyChanged(nameof(BiosSummary));
+        ((AsyncCommand)GeneratePlanCommand).RaiseCanExecuteChanged();
+    }
 
     private Task GeneratePlanAsync()
     {
@@ -159,6 +226,7 @@ public sealed class MainViewModel : NotifyObject
         OnPropertyChanged(nameof(BlockedComponentCount));
         OnPropertyChanged(nameof(ExecutePlanText));
         AddAudit($"Plan generated: {_plan.PlanId}; integrity valid={_plan.ValidateIntegrity()}.");
+        RefreshCommands();
         StatusText = "Plan generated read-only. Explicit confirmation is required before execution.";
         ((AsyncCommand)ExecutePlanCommand).RaiseCanExecuteChanged();
         return Task.CompletedTask;
@@ -201,15 +269,19 @@ public sealed class MainViewModel : NotifyObject
     private Task CancelAsync()
     {
         _operationCancellation?.Cancel();
+        StatusText = "Stop requested. Active installers and repairs finish their current step.";
         return Task.CompletedTask;
     }
 
     private async Task RunOperationAsync(Func<CancellationToken, Task> action)
     {
+        if (IsBusy) return;
         using var cancellation = new CancellationTokenSource();
         _operationCancellation = cancellation;
         IsBusy = true;
-        ((AsyncCommand)CancelCommand).RaiseCanExecuteChanged();
+        ProgressPercent = 0;
+        ProgressText = "Working";
+        RefreshCommands();
         try
         {
             await RunGuardedAsync(() => action(cancellation.Token));
@@ -219,7 +291,10 @@ public sealed class MainViewModel : NotifyObject
             if (ReferenceEquals(_operationCancellation, cancellation))
                 _operationCancellation = null;
             IsBusy = false;
-            ((AsyncCommand)CancelCommand).RaiseCanExecuteChanged();
+            IsTransfer = false;
+            ProgressText = "Idle";
+            RefreshSearch();
+            RefreshCommands();
         }
     }
 
@@ -244,6 +319,7 @@ public sealed class MainViewModel : NotifyObject
 
     private void UpdateProgress(UiProgress progress)
     {
+        if (!IsBusy) return;
         ProgressText = progress.Status;
         ProgressPercent = Math.Clamp(progress.Percent, 0, 100);
     }
@@ -277,6 +353,14 @@ public sealed class MainViewModel : NotifyObject
 
 public static class UiStateFormatter
 {
+    public static ApplicationDecision? RelevantApplicationDecision(ApplicationDecisionResult evaluation)
+    {
+        var bestMatch = evaluation.MatchResult.BestMatch;
+        return bestMatch is null ? null : evaluation.Decisions.FirstOrDefault(decision =>
+            string.Equals(decision.CandidateId, bestMatch.CandidateId,
+                StringComparison.OrdinalIgnoreCase));
+    }
+
     public static string DriverState(DriverIntelligenceEvaluation evaluation)
     {
         var best = evaluation.BestDecision;
@@ -290,6 +374,12 @@ public static class UiStateFormatter
             };
         if (evaluation.Decisions.Count == 0)
             return "No candidate discovered";
+        if (evaluation.Decisions.All(decision =>
+                decision.Decision.Compatibility == SmartUpdate.Engine.Matching.CompatibilityStatus.Incompatible))
+            return "No compatible candidate";
+        if (evaluation.Decisions.Any(decision =>
+                decision.Decision.State == SmartUpdate.Engine.Decision.DecisionState.Unknown))
+            return "Candidate found; version unknown";
         if (evaluation.Warnings.Any(warning =>
                 warning.Contains("unavailable", StringComparison.OrdinalIgnoreCase) ||
                 warning.Contains("source", StringComparison.OrdinalIgnoreCase)))
@@ -306,6 +396,25 @@ public static class UiStateFormatter
             ApplicationSourceStatus.Failed => "Source unavailable",
             ApplicationSourceStatus.Cancelled => "Cancelled",
             _ => "Unknown"
+        };
+
+    public static string FormatApplicationDecision(ApplicationDecisionState state) =>
+        state switch
+        {
+            ApplicationDecisionState.Update => "Update available",
+            ApplicationDecisionState.NoUpdate => "Up to date",
+            ApplicationDecisionState.Downgrade => "Older candidate",
+            ApplicationDecisionState.Blocked => "Blocked",
+            _ => "Version unknown"
+        };
+
+    public static string ApplicationStateWithoutMatch(ApplicationSourceStatus status) =>
+        status switch
+        {
+            ApplicationSourceStatus.SourceUnavailable => "Source unavailable",
+            ApplicationSourceStatus.Failed => "Source unavailable",
+            ApplicationSourceStatus.Cancelled => "Cancelled",
+            _ => "No update found for this application"
         };
 
     public static string DriverSourceState(DiscoverySourceStatus status) =>
@@ -353,8 +462,20 @@ public static class UiStateFormatter
 
 public sealed record DriverRow(string DeviceName, string DeviceClass, string CurrentVersion,
     string CandidateVersion, string State, string Risk, string Importance, string Evidence);
+public sealed record DeviceRow(string Name, string DeviceClass, string Manufacturer,
+    string DriverProvider, string DriverVersion, string DeviceStatus, string SupportState,
+    NormalizedHardwareId? Hardware = null)
+{
+    public string? ComponentVendor => Hardware?.Bus == "PCI" ? Hardware.VendorId switch
+    {
+        "8086" => "Intel",
+        "1002" or "1022" => "AMD",
+        "10DE" => "NVIDIA",
+        _ => null
+    } : null;
+}
 public sealed record ApplicationRow(string Name, string Publisher, string InstalledVersion,
-    string Decision, string Source, string Safety);
+    string Decision, string Source, string CandidateVersion, string Safety);
 public sealed record SourceStatusRow(string Source, string Status, string Badge);
 public enum AuditSeverity { Info, Warning, Error }
 public sealed record AuditRow(DateTimeOffset Timestamp, AuditSeverity Severity, string Message)

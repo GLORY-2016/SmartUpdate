@@ -26,6 +26,21 @@ public sealed class HttpPackageDownloadTransport : IPackageDownloadTransport
 
     public async Task<PackageDownloadResponse> DownloadAsync(Uri uri, CancellationToken cancellationToken = default)
     {
+        var response = await OpenAsync(uri, 0, null, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (response.StatusCode != HttpStatusCode.OK)
+                throw new HttpRequestException("Unexpected partial package response.");
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            return new PackageDownloadResponse(new ResponseContentStream(stream, response),
+                response.Content.Headers.ContentLength, response.Content.Headers.ContentType?.MediaType);
+        }
+        catch { response.Dispose(); throw; }
+    }
+
+    internal async Task<HttpResponseMessage> OpenAsync(Uri uri, long offset,
+        System.Net.Http.Headers.EntityTagHeaderValue? tag, CancellationToken cancellationToken)
+    {
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var current = uri;
         for (var hop = 0; ; hop++)
@@ -37,8 +52,19 @@ public sealed class HttpPackageDownloadTransport : IPackageDownloadTransport
             if (hop > _maximumRedirects)
                 throw new HttpRequestException("Package source exceeded the maximum redirect count.");
 
-            var response = await _client.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            using var request = new HttpRequestMessage(HttpMethod.Get, current);
+            if (offset > 0)
+            {
+                request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(offset, null);
+                if (tag is not null) request.Headers.IfRange = new System.Net.Http.Headers.RangeConditionHeaderValue(tag);
+            }
+            var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
+            if (response.RequestMessage?.RequestUri is { } actual && actual != current)
+            {
+                response.Dispose();
+                throw new HttpRequestException("Automatic redirects are not permitted.");
+            }
             if (response.StatusCode is >= HttpStatusCode.MovedPermanently and <= HttpStatusCode.PermanentRedirect)
             {
                 var location = response.Headers.Location;
@@ -51,12 +77,10 @@ public sealed class HttpPackageDownloadTransport : IPackageDownloadTransport
             if (!response.IsSuccessStatusCode)
             {
                 response.Dispose();
-                throw new HttpRequestException($"Package source returned {(int)response.StatusCode} {response.ReasonPhrase}.");
+                throw new HttpRequestException($"Package source returned {(int)response.StatusCode} {response.ReasonPhrase}.",
+                    null, response.StatusCode);
             }
-
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            return new PackageDownloadResponse(new ResponseContentStream(stream, response),
-                response.Content.Headers.ContentLength, response.Content.Headers.ContentType?.MediaType);
+            return response;
         }
     }
 
@@ -111,12 +135,12 @@ public static class TrustedSourceValidator
     public static bool TryValidate(Uri? uri, TrustedSourcePolicy policy, out TrustedSource? source, out string error)
     {
         source = null;
-        if (uri is null)
+        if (uri is null || !uri.IsAbsoluteUri)
         {
             error = "Package URL is missing.";
             return false;
         }
-        if (policy.RequireHttps && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (policy.RequireHttps && (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort))
         {
             error = "Package URLs must use HTTPS.";
             return false;

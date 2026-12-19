@@ -26,7 +26,15 @@ internal static class PackageSelfTest
             root.Arrange(new Rect(0, 0, 1100, 700));
             root.UpdateLayout();
             if (window.FindName("ScanButton") is null || window.FindName("DriverTab") is null) return 13;
+            if (window.FindName("MaintenanceButton") is null) return 18;
             window.Close();
+            var maintenance = new MaintenanceWindow();
+            var content = (FrameworkElement)maintenance.Content;
+            content.Measure(new Size(1100, 700));
+            content.Arrange(new Rect(0, 0, 1100, 700));
+            content.UpdateLayout();
+            if (!maintenance.ViewModel.LocalScanCommand.CanExecute(null)) return 19;
+            maintenance.Close();
 
             var info = new ProcessStartInfo(Path.Combine(directory, "SmartUpdate.WuaWorker.exe"))
             {

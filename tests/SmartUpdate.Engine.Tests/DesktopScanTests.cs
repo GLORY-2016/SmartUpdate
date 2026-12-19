@@ -25,9 +25,11 @@ public sealed class DesktopScanTests
             MainWindow? window = null;
             try
             {
+                // A standalone STA thread needs the synchronization context normally installed by Application.Run.
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
                 var provider = new Provider(status);
                 var pipeline = new ScanPipeline(new Fixture(), [new WindowsUpdateDriverDiscoverySource(provider)], []);
-                window = new MainWindow(new SmartUpdateUiService(scanPipeline: pipeline));
+                window = new MainWindow(new SmartUpdateUiService(scanPipeline: pipeline, snapshotStore: new NoDisk()));
                 T Find<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
                 void Click(string name) => Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var root = (FrameworkElement)window.Content;
@@ -36,7 +38,9 @@ public sealed class DesktopScanTests
                 root.UpdateLayout();
                 Assert.Equal("—", Find<TextBlock>("DeviceCount").Text);
                 Click("ScanButton");
-                window.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                while (!Find<Button>("MaintenanceButton").IsEnabled && timer.Elapsed < TimeSpan.FromSeconds(10))
+                    window.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
                 Assert.True(Find<RadioButton>("DriverTab").IsChecked);
                 Assert.Equal(1, provider.Calls);
                 Assert.Equal("2", Find<TextBlock>("DeviceCount").Text);
@@ -65,6 +69,12 @@ public sealed class DesktopScanTests
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
         Assert.Null(error);
+    }
+
+    private sealed class NoDisk : IInventorySnapshotStore
+    {
+        public Task<string> SaveAsync(SystemInventory inventory, CancellationToken cancellationToken = default)
+            => Task.FromResult("memory://fixture");
     }
 
     private const string Network = @"PCI\VEN_8086&DEV_2723";

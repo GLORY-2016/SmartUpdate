@@ -19,17 +19,22 @@ public sealed class GuiPresentationTests
     public async Task GuiScanUsesReadOnlyEngineServicesAndPreservesUnavailableSource()
     {
         var collector = new FixtureCollector();
-        var result = await new SmartUpdateUiService(collector).ScanAsync();
+        var snapshots = new MemorySnapshotStore();
+        var pipeline = new ScanPipeline(collector, [], [new WinGetApplicationDiscoverySource(new UnavailableWinGetProvider())]);
+        var service = new SmartUpdateUiService(collector, pipeline, snapshots);
+        var result = await service.ScanAsync();
 
         Assert.Equal(ApplicationSourceStatus.SourceUnavailable, result.ApplicationDiscovery.Status);
         Assert.Empty(result.Drivers.Intelligence.Evaluations);
         Assert.Equal(1, collector.CollectionCount);
+        Assert.NotNull(snapshots.SavedInventory);
+        Assert.Equal("memory://latest", service.LastSnapshotPath);
     }
 
     [Fact]
     public void DashboardViewModelStartsWithoutAnExecutionPlan()
     {
-        var viewModel = new MainViewModel(new SmartUpdateUiService(new FixtureCollector()));
+        var viewModel = new MainViewModel(new SmartUpdateUiService(new FixtureCollector(), snapshotStore: new MemorySnapshotStore()));
 
         Assert.Equal("Ready. Scan is read-only.", viewModel.StatusText);
         Assert.Equal("Not generated", viewModel.PlanState);
@@ -62,6 +67,25 @@ public sealed class GuiPresentationTests
     }
 
     [Fact]
+    public void UnrelatedGlobalApplicationCandidateIsNotPresentedAsThisAppsBlockedUpdate()
+    {
+        var installed = ApplicationIdentityNormalizer.Normalize(new RawApplication(
+            "Brave", "Brave Software", "155.1", null, null, "64-bit", "x64", null,
+            null, "Registry", "Brave", "brave"));
+        var unrelatedCandidate = new ApplicationCandidate("7zip.7zip", "7-Zip", "Igor Pavlov",
+            "26.04", ApplicationInstallerType.Unknown, "unknown", "7zip.7zip", null,
+            "WinGet", null);
+
+        var matching = new ApplicationMatchingEngine().Match(installed,
+            new[] { unrelatedCandidate });
+        var evaluation = new ApplicationDecisionEngine().Evaluate(matching);
+
+        Assert.Null(UiStateFormatter.RelevantApplicationDecision(evaluation));
+        Assert.Equal("No update found for this application",
+            UiStateFormatter.ApplicationStateWithoutMatch(ApplicationSourceStatus.Found));
+    }
+
+    [Fact]
     public void NotFoundIsPresentedAsNoUpdatesAndUnavailableIsDistinct()
     {
         Assert.Equal("No updates", UiStateFormatter.ApplicationState(ApplicationSourceStatus.NotFound));
@@ -75,7 +99,7 @@ public sealed class GuiPresentationTests
     [Fact]
     public void AuditExportIsIndentedJsonAndReadOnlyDataIsPreserved()
     {
-        var service = new SmartUpdateUiService(new FixtureCollector());
+        var service = new SmartUpdateUiService(new FixtureCollector(), snapshotStore: new MemorySnapshotStore());
         var json = service.ExportAuditJson(new[]
         {
             new AuditRow(DateTimeOffset.Parse("2026-10-01T03:00:00+00:00"),
@@ -97,7 +121,7 @@ public sealed class GuiPresentationTests
 
         var reasons = UiStateFormatter.PlanReasons(plan).ToArray();
 
-        var viewModel = new MainViewModel(new SmartUpdateUiService(new FixtureCollector()));
+        var viewModel = new MainViewModel(new SmartUpdateUiService(new FixtureCollector(), snapshotStore: new MemorySnapshotStore()));
         Assert.False(viewModel.ExecutePlanCommand.CanExecute(null));
         Assert.Equal(0, plan.ComponentCount);
         Assert.Contains("No validated update candidate", reasons);
@@ -133,7 +157,7 @@ public sealed class GuiPresentationTests
     }
 
     [Fact]
-    public void MainWindowLayoutHasNoBindingErrors()
+    public void MaintenanceWindowLayoutHasNoBindingErrors()
     {
         var errors = new List<string>();
         var listener = new BindingErrorTraceListener(errors);
@@ -144,7 +168,7 @@ public sealed class GuiPresentationTests
         {
             try
             {
-                var window = new MainWindow
+                var window = new MaintenanceWindow
                 {
                     Width = 1240,
                     Height = 760
@@ -152,6 +176,49 @@ public sealed class GuiPresentationTests
                 window.Measure(new Size(1240, 760));
                 window.Arrange(new Rect(0, 0, 1240, 760));
                 window.UpdateLayout();
+                var root = Assert.IsType<System.Windows.Controls.DockPanel>(window.Content);
+                var tabs = Assert.Single(root.Children.OfType<System.Windows.Controls.TabControl>());
+                var model = Assert.IsType<MainViewModel>(window.DataContext);
+                model.Findings.Add(new(Health.FindingKind.MissingDriver, "Network adapter", "Code 28", "Review drivers."));
+                var app = new ApplicationCandidate("Test.Package", "Test package", null, "2.0",
+                    ApplicationInstallerType.Unknown, "unknown", "Test.Package", null, "WinGet", null)
+                    { ReportedInstalledVersion = "1.0" };
+                model.Offers.Add(new DownloadOption(app.Name, "WinGet", "1.0 to 2.0", Application: app));
+                foreach (System.Windows.Controls.TabItem tab in tabs.Items)
+                {
+                    tabs.SelectedItem = tab;
+                    window.Measure(new Size(980, 680));
+                    window.Arrange(new Rect(0, 0, 980, 680));
+                    window.UpdateLayout();
+                }
+                model.Page = 2;
+                model.SelectedOffer = model.Offers.Single();
+                model.Query = "test winget";
+                Assert.True(model.UpgradeCommand.CanExecute(null));
+                model.Query = "no-such-offer";
+                Assert.Null(model.SelectedOffer);
+                Assert.False(model.UpgradeCommand.CanExecute(null));
+                Assert.Equal("0 of 1", model.FilterCount);
+                model.Page = 4;
+                Assert.Empty(model.Query);
+                model.Page = 2;
+                Assert.Equal("1 of 1", model.FilterCount);
+                model.Page = 1;
+                model.SelectedFinding = model.Findings.Single();
+                Assert.False(model.RelatedPackagesCommand.CanExecute(null));
+                model.Findings.Add(new(Health.FindingKind.Runtime, "Visual C++ v14", "Missing", "Review",
+                    RuntimeArchitecture: "x86"));
+                model.SelectedFinding = model.Findings.Last();
+                model.Offers.Add(new("Runtime 64", "Microsoft", "Optional", Acquisition.VendorPackage.VisualCpp("x64")));
+                Assert.False(model.RelatedPackagesCommand.CanExecute(null));
+                model.Offers.Add(new("Runtime 32", "Microsoft", "Optional", Acquisition.VendorPackage.VisualCpp("x86")));
+                model.RelatedPackagesCommand.Execute(null);
+                Assert.Equal(2, model.Page);
+                Assert.Equal("1 of 3", model.FilterCount);
+                Assert.Equal("x86", model.SelectedOffer?.Vendor?.RuntimeArchitecture);
+                Assert.False(model.UpgradeCommand.CanExecute(null));
+                model.ClearSearchCommand.Execute(null);
+                Assert.Equal("3 of 3", model.FilterCount);
                 window.Close();
             }
             catch (Exception exception)
@@ -196,6 +263,18 @@ public sealed class GuiPresentationTests
                 new InventoryQualityReport(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     new Dictionary<string, int>(), new Dictionary<string, int>(),
                     new Dictionary<string, int>(), new Dictionary<string, int>())));
+        }
+    }
+
+    private sealed class MemorySnapshotStore : IInventorySnapshotStore
+    {
+        public SystemInventory? SavedInventory { get; private set; }
+
+        public Task<string> SaveAsync(SystemInventory inventory, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SavedInventory = inventory;
+            return Task.FromResult("memory://latest");
         }
     }
 }

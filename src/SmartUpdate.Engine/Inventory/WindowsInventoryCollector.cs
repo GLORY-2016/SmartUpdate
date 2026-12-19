@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using System.Management;
 using System.Runtime.Versioning;
+using Row = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace SmartUpdate.Engine.Inventory;
 
@@ -17,17 +18,40 @@ public sealed class WindowsInventoryCollector : IInventoryCollector
     private static SystemInventory CollectCore(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var os = QuerySingle("Win32_OperatingSystem");
-        cancellationToken.ThrowIfCancellationRequested();
-        var computer = QuerySingle("Win32_ComputerSystem");
-        cancellationToken.ThrowIfCancellationRequested();
-        var bios = QuerySingle("Win32_BIOS");
-        cancellationToken.ThrowIfCancellationRequested();
-        var processor = QuerySingle("Win32_Processor");
+        var warnings = new List<string>();
+        List<Row> Query(string className, string fields)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rows = new List<Row>();
+            try
+            {
+                using var searcher = new ManagementObjectSearcher($"SELECT {fields} FROM {className}");
+                using var results = searcher.Get();
+                foreach (ManagementObject item in results)
+                {
+                    using (item)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var row = new Row(StringComparer.OrdinalIgnoreCase);
+                        foreach (PropertyData field in item.Properties)
+                            row[field.Name] = field.Value;
+                        rows.Add(row);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or
+                System.Runtime.InteropServices.COMException or System.Security.SecurityException)
+            { warnings.Add($"{className} inventory incomplete (0x{ex.HResult:X8})."); }
+            return rows;
+        }
+        var os = Query("Win32_OperatingSystem", "Caption,Version,BuildNumber,OSArchitecture,InstallDate,SerialNumber").FirstOrDefault();
+        var computer = Query("Win32_ComputerSystem", "Manufacturer,Model,SystemType,TotalPhysicalMemory").FirstOrDefault();
+        var bios = Query("Win32_BIOS", "SMBIOSBIOSVersion,Version").FirstOrDefault();
+        var processor = Query("Win32_Processor", "Name,NumberOfLogicalProcessors").FirstOrDefault();
         cancellationToken.ThrowIfCancellationRequested();
 
         var operatingSystem = new OperatingSystemInfo(
-            Value(os, "Caption") ?? Environment.OSVersion.Platform.ToString(),
+            Value(os, "Caption") ?? System.Runtime.InteropServices.RuntimeInformation.OSDescription,
             Value(os, "Version") ?? Environment.OSVersion.Version.ToString(),
             Value(os, "BuildNumber") ?? Environment.OSVersion.Version.Build.ToString(),
             Value(os, "OSArchitecture") ?? (Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit"),
@@ -36,52 +60,85 @@ public sealed class WindowsInventoryCollector : IInventoryCollector
         {
             FieldSources = new Dictionary<string, string>
             {
-                ["Caption"] = "WMI/CIM", ["Version"] = "WMI/CIM", ["Build"] = "WMI/CIM",
-                ["Architecture"] = "WMI/CIM", ["InstallDate"] = "WMI/CIM", ["SerialNumber"] = "WMI/CIM"
+                ["Caption"] = os == null ? "Runtime" : "WMI/CIM", ["Version"] = os == null ? "Runtime" : "WMI/CIM",
+                ["Build"] = os == null ? "Runtime" : "WMI/CIM", ["Architecture"] = os == null ? "Runtime" : "WMI/CIM",
+                ["InstallDate"] = os == null ? "Unknown" : "WMI/CIM", ["SerialNumber"] = os == null ? "Unknown" : "WMI/CIM"
             }
         };
 
+        static string? ReadLocalValue(string property, string path = @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS")
+        {
+            try { return (Registry.GetValue(path, property, null) as string)?.Trim(); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            { return null; }
+        }
         var hardware = new HardwareInfo(
-            Value(computer, "Manufacturer"),
-            Value(computer, "Model"),
+            Value(computer, "Manufacturer") ?? ReadLocalValue("SystemManufacturer"),
+            Value(computer, "Model") ?? ReadLocalValue("SystemProductName"),
             Value(computer, "SystemType"),
-            Value(bios, "SMBIOSBIOSVersion") ?? Value(bios, "Version"),
-            Value(processor, "Name"),
-            IntValue(processor, "NumberOfLogicalProcessors"),
+            Value(bios, "SMBIOSBIOSVersion") ?? Value(bios, "Version") ?? ReadLocalValue("BIOSVersion"),
+            Value(processor, "Name") ?? ReadLocalValue("ProcessorNameString",
+                @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0"),
+            IntValue(processor, "NumberOfLogicalProcessors") ?? Environment.ProcessorCount,
             LongValue(computer, "TotalPhysicalMemory"))
         {
             FieldSources = new Dictionary<string, string>
             {
-                ["Manufacturer"] = "WMI/CIM", ["Model"] = "WMI/CIM", ["SystemType"] = "WMI/CIM",
-                ["BiosVersion"] = "WMI/CIM", ["Processor"] = "WMI/CIM",
-                ["LogicalProcessors"] = "WMI/CIM", ["TotalMemoryBytes"] = "WMI/CIM"
+                ["Manufacturer"] = computer == null ? "Registry" : "WMI/CIM",
+                ["Model"] = computer == null ? "Registry" : "WMI/CIM",
+                ["SystemType"] = computer == null ? "Unknown" : "WMI/CIM",
+                ["BiosVersion"] = bios == null ? "Registry" : "WMI/CIM",
+                ["Processor"] = processor == null ? "Registry" : "WMI/CIM",
+                ["LogicalProcessors"] = processor == null ? "Runtime" : "WMI/CIM",
+                ["TotalMemoryBytes"] = computer == null ? "Unknown" : "WMI/CIM"
             }
         };
 
-        var signedDrivers = Query("Win32_PnPSignedDriver")
+        var signedDrivers = Query("Win32_PnPSignedDriver", "*")
             .Where(driver => !string.IsNullOrWhiteSpace(Value(driver, "DeviceID")))
             .GroupBy(driver => Value(driver, "DeviceID")!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var devices = Query("Win32_PnPEntity")
+        var devices = Query("Win32_PnPEntity", "Name,PNPClass,Manufacturer,PNPDeviceID,HardwareID,CompatibleID,Status,ConfigManagerErrorCode")
             .Select(device => ToDevice(device, signedDrivers))
             .OrderBy(device => device.PnpClass)
             .ThenBy(device => device.Name)
             .ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
-        var applications = ReadInstalledApplications()
+        if (devices.Length == 0 || signedDrivers.Count == 0)
+        {
+            try
+            {
+                var fallback = ConfigurationManagerInventory.Read(cancellationToken);
+                if (fallback.Length > 0)
+                {
+                    devices = fallback;
+                    warnings.Add("Using Windows Configuration Manager. Driver signature metadata is unavailable.");
+                }
+                else warnings.Add("Windows did not return any device records.");
+            }
+            catch (Exception ex) when (ex is IOException or EntryPointNotFoundException or DllNotFoundException)
+            { warnings.Add(ex.Message); }
+        }
+        var beforeApplications = warnings.Count;
+        var applications = ReadInstalledApplications(warnings, cancellationToken)
             .OrderBy(application => application.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         return new InventoryNormalizer().Normalize(
-            operatingSystem, hardware, devices, applications, DateTimeOffset.UtcNow);
+            operatingSystem, hardware, devices, applications, DateTimeOffset.UtcNow)
+            with
+            {
+                CollectionWarnings = warnings.Distinct().ToArray(),
+                ApplicationInventoryComplete = beforeApplications == warnings.Count
+            };
     }
 
     private static RawDevice ToDevice(
-        ManagementObject item,
-        IReadOnlyDictionary<string, ManagementObject> signedDrivers)
+        Row item,
+        IReadOnlyDictionary<string, Row> signedDrivers)
     {
         var driver = Value(item, "PNPDeviceID") is { } deviceId &&
             signedDrivers.TryGetValue(deviceId, out var matchingDriver)
@@ -108,82 +165,77 @@ public sealed class WindowsInventoryCollector : IInventoryCollector
             "WMI/CIM");
     }
 
-    private static IEnumerable<RawApplication> ReadInstalledApplications()
+    private static IEnumerable<RawApplication> ReadInstalledApplications(List<string> warnings, CancellationToken token)
     {
-        foreach (var (path, view, architecture) in new[]
+        const string path = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+        foreach (var (hive, registryView, view, architecture) in new[]
         {
-            (@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "64-bit", "x64"),
-            (@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "32-bit", "x86")
+            (RegistryHive.LocalMachine, RegistryView.Registry64, "64-bit", "x64"),
+            (RegistryHive.LocalMachine, RegistryView.Registry32, "32-bit", "x86"),
+            (RegistryHive.CurrentUser, RegistryView.Default, "Current user", "unknown")
         })
         {
-            using var baseKey = RegistryKey.OpenBaseKey(
-                RegistryHive.LocalMachine,
-                view == "64-bit" ? RegistryView.Registry64 : RegistryView.Registry32);
-            using var uninstallKey = baseKey.OpenSubKey(path);
+            RegistryKey? root;
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(hive, registryView);
+                root = baseKey.OpenSubKey(path);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            { warnings.Add($"{view} application registry unavailable."); continue; }
+            using var uninstallKey = root;
             if (uninstallKey is null)
                 continue;
 
-            foreach (var subKeyName in uninstallKey.GetSubKeyNames())
+            string[] names;
+            try { names = uninstallKey.GetSubKeyNames(); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            { warnings.Add($"{view} application registry unavailable."); continue; }
+            foreach (var subKeyName in names)
             {
-                using var appKey = uninstallKey.OpenSubKey(subKeyName);
-                if (appKey is null)
-                    continue;
-
-                var name = appKey.GetValue("DisplayName") as string;
-                if (string.IsNullOrWhiteSpace(name))
-                    continue;
-
-                var uninstall = appKey.GetValue("UninstallString") as string;
-                var packageId = appKey.GetValue("ProductCode") as string;
-                yield return new RawApplication(
-                    name.Trim(),
-                    appKey.GetValue("Publisher") as string,
-                    appKey.GetValue("DisplayVersion") as string,
-                    appKey.GetValue("InstallLocation") as string,
-                    uninstall,
-                    view,
-                    architecture,
-                    InferInstallerType(uninstall, appKey.GetValue("WindowsInstaller")),
-                    packageId,
-                    "Registry",
-                    $"{view}:{subKeyName}",
-                    name.Trim());
+                token.ThrowIfCancellationRequested();
+                RawApplication? app;
+                try
+                {
+                    using var appKey = uninstallKey.OpenSubKey(subKeyName);
+                    if (appKey == null)
+                    {
+                        warnings.Add($"Some {view} application entries changed during the scan.");
+                        continue;
+                    }
+                    app = ReadApplication(appKey, subKeyName, view, architecture);
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+                { warnings.Add($"Some {view} application entries were inaccessible."); continue; }
+                if (app != null) yield return app;
             }
         }
     }
 
-    private static ManagementObject? QuerySingle(string className) =>
-        Query(className).FirstOrDefault();
-
-    private static IEnumerable<ManagementObject> Query(string className)
+    private static RawApplication? ReadApplication(RegistryKey appKey, string subKeyName, string view, string architecture)
     {
-        using var searcher = new ManagementObjectSearcher($"SELECT * FROM {className}");
-        using var results = searcher.Get();
-        foreach (ManagementObject item in results)
-            yield return item;
+        var name = (appKey.GetValue("DisplayName") as string)?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var uninstall = appKey.GetValue("UninstallString") as string;
+        return new RawApplication(name, appKey.GetValue("Publisher") as string,
+            appKey.GetValue("DisplayVersion") as string, appKey.GetValue("InstallLocation") as string,
+            uninstall, view, architecture, InferInstallerType(uninstall, appKey.GetValue("WindowsInstaller")),
+            appKey.GetValue("WinGetPackageIdentifier") as string, "Registry", $"{view}:{subKeyName}", name)
+            { DisplayIcon = appKey.GetValue("DisplayIcon") as string };
     }
 
-    private static string? Value(ManagementObject? item, string property) =>
-        item is null || !item.Properties.Cast<PropertyData>()
-            .Any(candidate => string.Equals(candidate.Name, property, StringComparison.OrdinalIgnoreCase))
-            ? null
-            : item[property]?.ToString();
+    private static string? Value(Row? item, string property) => item?.GetValueOrDefault(property)?.ToString();
 
-    private static string[] ValueArray(ManagementObject item, string property) =>
-        item.Properties.Cast<PropertyData>()
-            .FirstOrDefault(candidate => string.Equals(candidate.Name, property, StringComparison.OrdinalIgnoreCase))
-            ?.Value as string[] ?? Array.Empty<string>();
+    private static string[] ValueArray(Row item, string property) =>
+        item.GetValueOrDefault(property) as string[] ?? Array.Empty<string>();
 
-    private static string? First(IEnumerable<string> values) =>
-        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-
-    private static int? IntValue(ManagementObject? item, string property) =>
+    private static int? IntValue(Row? item, string property) =>
         int.TryParse(Value(item, property), out var value) ? value : null;
 
-    private static long? LongValue(ManagementObject? item, string property) =>
+    private static long? LongValue(Row? item, string property) =>
         long.TryParse(Value(item, property), out var value) ? value : null;
 
-    private static bool? BoolValue(ManagementObject? item, string property) =>
+    private static bool? BoolValue(Row? item, string property) =>
         bool.TryParse(Value(item, property), out var value) ? value : null;
 
     private static string? InferInstallerType(string? uninstall, object? windowsInstaller)

@@ -75,6 +75,20 @@ public partial class MainWindow : Window
         Refresh();
     }
 
+    private void OpenMaintenance(object sender, RoutedEventArgs e)
+    {
+        if (_work != Work.Idle || _wizardActive) return;
+        var window = new MaintenanceWindow(_service, _scan) { Owner = this };
+        window.ShowDialog();
+        var latest = window.ViewModel.CurrentScan;
+        if (latest != null && !ReferenceEquals(latest, _scan))
+        {
+            _notice = null;
+            ApplyInventory(latest, DriverDiagnostics.Analyze(latest.Inventory, latest.Drivers));
+            Refresh();
+        }
+    }
+
     private void ChooseLanguage(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu { PlacementTarget = (Button)sender,
@@ -146,6 +160,7 @@ public partial class MainWindow : Window
         ScanIcon.Data = Geometry.Parse(scanning ? "M8,6 L34,33 M34,6 L8,33" :
             "M1,13 V5 Q1,1 5,1 H13 M29,1 H37 Q41,1 41,5 V13 M41,27 V35 Q41,39 37,39 H29 M13,39 H5 Q1,39 1,35 V27 M4,20 H38");
         ScanButton.IsEnabled = _work is Work.Idle or Work.Devices;
+        MaintenanceButton.IsEnabled = _work == Work.Idle && !_wizardActive;
         DeviceCount.Text = scanned ? _findings.Count.ToString() : "—";
         ProblemCount.Text = scanned ? _findings.Count(IsIssue).ToString() : "—";
         OfferCount.Text = scanned && (HasSource || _findings.Any(HasOffer)) ? _findings.Count(HasOffer).ToString() : "—";
@@ -229,6 +244,12 @@ public partial class MainWindow : Window
         token.ThrowIfCancellationRequested();
         var findings = DriverDiagnostics.Analyze(next.Inventory, next.Drivers);
         token.ThrowIfCancellationRequested();
+        ApplyInventory(next, findings);
+        if (HomeTab.IsChecked == true) DriverTab.IsChecked = true;
+    });
+
+    private void ApplyInventory(UiScanResult next, IReadOnlyList<DriverFinding> findings)
+    {
         _scan = next;
         _findings = findings;
         var matched = findings.Where(HasOffer).Select(f => f.Candidate!.CandidateId)
@@ -248,8 +269,9 @@ public partial class MainWindow : Window
             foreach (var warning in source.Warnings) Log(warning, AuditSeverity.Warning);
         }
         Log($"{T("Complete")}  ·  {T("Checked")}  {findings.Count}  ·  {T("Problems")}  {findings.Count(IsIssue)}");
-        if (HomeTab.IsChecked == true) DriverTab.IsChecked = true;
-    });
+        foreach (var warning in next.Inventory.CollectionWarnings.Concat(next.ApplicationDiscovery.Warnings))
+            Log(warning, AuditSeverity.Warning);
+    }
 
     private void ShowDevices(object sender, RoutedEventArgs e) => SelectFilter(Filter.All);
     private void ShowProblems(object sender, RoutedEventArgs e) => SelectFilter(Filter.Issues);
