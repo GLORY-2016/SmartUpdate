@@ -184,9 +184,22 @@ public sealed class ProcessWindowsUpdateWorkerClient : IWindowsUpdateWorkerClien
     public ProcessWindowsUpdateWorkerClient(WindowsUpdateDriverInstallerOptions? options = null) =>
         _options = options ?? WindowsUpdateDriverInstallerOptions.Default;
 
-    public async Task<WindowsUpdateWorkerInstallResult> InstallAsync(
-        string updateId, CancellationToken cancellationToken = default)
+    public Task<WindowsUpdateWorkerInstallResult> InstallAsync(
+        string updateId, CancellationToken cancellationToken = default) =>
+        RunAsync(updateId, null, cancellationToken);
+
+    public Task<WindowsUpdateWorkerInstallResult> DownloadAsync(
+        Guid updateId, int revision, bool confirmed, CancellationToken cancellationToken = default)
     {
+        if (!confirmed || updateId == Guid.Empty || revision < 1)
+            throw new InvalidOperationException("Confirm an exact Windows Update driver and revision before downloading.");
+        return RunAsync(updateId.ToString("D"), revision, cancellationToken);
+    }
+
+    private async Task<WindowsUpdateWorkerInstallResult> RunAsync(
+        string updateId, int? downloadRevision, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(_options.WorkerPath))
             throw new FileNotFoundException("Windows Update worker executable is unavailable.", _options.WorkerPath);
 
@@ -199,11 +212,15 @@ public sealed class ProcessWindowsUpdateWorkerClient : IWindowsUpdateWorkerClien
                 RedirectStandardError = true
             }
         };
-        process.StartInfo.ArgumentList.Add("install");
+        process.StartInfo.ArgumentList.Add(downloadRevision.HasValue ? "download" : "install");
         process.StartInfo.ArgumentList.Add(updateId);
+        if (downloadRevision is int revision)
+            process.StartInfo.ArgumentList.Add(revision.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!process.Start())
             throw new InvalidOperationException("Windows Update worker could not be started.");
 
+        var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_options.Timeout);
         try
@@ -216,12 +233,12 @@ public sealed class ProcessWindowsUpdateWorkerClient : IWindowsUpdateWorkerClien
             throw;
         }
 
-        var output = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
-        var error = await process.StandardError.ReadToEndAsync().ConfigureAwait(false);
+        var output = await outputTask.ConfigureAwait(false);
+        var error = await errorTask.ConfigureAwait(false);
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Windows Update worker failed: {error}");
         return JsonSerializer.Deserialize<WindowsUpdateWorkerInstallResult>(output)
-            ?? throw new InvalidDataException("Windows Update worker returned an empty install result.");
+            ?? throw new InvalidDataException("Windows Update worker returned an empty result.");
     }
 
     private static void TryTerminate(Process process)

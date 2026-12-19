@@ -15,6 +15,27 @@ namespace SmartUpdate.Engine.Tests;
 
 public sealed class DriverInstallationTests
 {
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(true, -1, false)]
+    [InlineData(true, 1, true)]
+    public async Task DownloadRejectsMissingApprovalOrIdentityBeforeStartingWorker(
+        bool confirmed, int revision, bool missingId)
+    {
+        var worker = new ProcessWindowsUpdateWorkerClient();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            worker.DownloadAsync(missingId ? Guid.Empty : Guid.NewGuid(), revision, confirmed));
+    }
+
+    [Fact]
+    public async Task CancelledDriverDownloadDoesNotStartWorker()
+    {
+        var worker = new ProcessWindowsUpdateWorkerClient();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            worker.DownloadAsync(Guid.NewGuid(), 1, true, new CancellationToken(true)));
+    }
+
     [Fact]
     public async Task PrepareAsyncRejectsUnauthorizedRequestBeforeCallingInstaller()
     {

@@ -34,17 +34,19 @@ if (args is ["software-scan"])
     return 0;
 }
 
-if (args.Length == 2 && string.Equals(args[0], "install", StringComparison.OrdinalIgnoreCase))
+if (args is ["download", _, _] || args.Length == 2 && string.Equals(args[0], "install", StringComparison.OrdinalIgnoreCase))
 {
     try
     {
-        Console.Write(JsonSerializer.Serialize(Install(args[1])));
+        int? revision = args[0] == "download" ? int.Parse(args[2], NumberStyles.None, CultureInfo.InvariantCulture) : null;
+        if (revision is < 1) throw new ArgumentException("Invalid driver revision.");
+        Console.Write(JsonSerializer.Serialize(ProcessDriver(args[1], revision)));
     }
     catch (Exception exception)
     {
         Console.Write(JsonSerializer.Serialize(new WindowsUpdateWorkerInstallResult(
             false, null, false,
-            $"Windows Update installation failed: {exception.GetType().Name}: {exception.Message}")));
+            $"Windows Update operation failed: {exception.GetType().Name}: {exception.Message}")));
     }
     return 0;
 }
@@ -128,9 +130,9 @@ static bool? PendingRestart()
 }
 
 [SupportedOSPlatform("windows")]
-static WindowsUpdateWorkerInstallResult Install(string updateId)
+static WindowsUpdateWorkerInstallResult ProcessDriver(string updateId, int? downloadRevision)
 {
-    if (!new WindowsInstallationEnvironment().IsElevated)
+    if (!downloadRevision.HasValue && !new WindowsInstallationEnvironment().IsElevated)
         throw new InvalidOperationException("Driver installation requires administrator privileges.");
     if (!Guid.TryParseExact(updateId, "D", out var id) || id == Guid.Empty)
         throw new ArgumentException("A Windows Update driver GUID is required.", nameof(updateId));
@@ -149,7 +151,7 @@ static WindowsUpdateWorkerInstallResult Install(string updateId)
         string.Equals((string?)update.DriverClass, "Firmware", StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException("Review this update manually in Windows Update.");
     int revision = (int)update.Identity.RevisionNumber;
-    if (revision < 0)
+    if (revision < 0 || downloadRevision.HasValue && revision != downloadRevision.Value)
         throw new InvalidOperationException("Windows Update returned an invalid revision.");
     string hardwareId = (string)update.DriverHardwareID;
     string driverClass = (string)update.DriverClass;
@@ -180,6 +182,9 @@ static WindowsUpdateWorkerInstallResult Install(string updateId)
         (bool)installer.RebootRequiredBeforeInstallation || PendingRestart() == true ||
         ResolveTarget(hardwareId, driverClass) != baseline)
         throw new InvalidOperationException("The downloaded driver could not be revalidated.");
+    if (downloadRevision.HasValue)
+        return new WindowsUpdateWorkerInstallResult(true, 2, false,
+            "Driver downloaded to the Windows Update cache. Nothing was installed.");
     installer.Updates = refreshed.Updates;
     dynamic installationResult = installer.Install();
     dynamic installed = installationResult.GetUpdateResult(0);
