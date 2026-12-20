@@ -127,6 +127,7 @@ static bool? PendingRestart()
         return info is null ? null : (bool)info.RebootRequired;
     }
     catch (COMException) { return null; }
+    catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
 }
 
 [SupportedOSPlatform("windows")]
@@ -224,22 +225,41 @@ static MicrosoftProviderResult Search(DriverDiscoveryRequest request)
     if ((int)result.ResultCode != 2)
         return Failure($"Windows Update driver search did not complete (result {result.ResultCode}).");
     var candidates = new List<DriverCandidate>();
+    var skipped = 0;
     for (var index = 0; index < (int)result.Updates.Count; index++)
     {
         dynamic update = result.Updates.Item(index);
         var title = ReadString(() => update.Title);
         var updateId = ReadString(() => update.Identity.UpdateID);
-        int revision = (int)update.Identity.RevisionNumber;
-        if (string.IsNullOrWhiteSpace(title) || !Guid.TryParseExact(updateId, "D", out var id) ||
+        if (!int.TryParse(ReadString(() => update.Identity.RevisionNumber), out int revision) ||
+            string.IsNullOrWhiteSpace(title) || !Guid.TryParseExact(updateId, "D", out var id) ||
             id == Guid.Empty || revision < 0)
-            return Failure("Windows Update returned incomplete driver information.");
+        {
+            skipped++;
+            continue;
+        }
 
         // These are the documented IWindowsDriverUpdate/IWindowsDriverUpdateEntry
         // properties. DriverVerVersion is not documented and is intentionally unused.
-        var hardwareId = ReadString(() => update.DriverHardwareID);
-        var normalizedHardwareId = string.IsNullOrWhiteSpace(hardwareId)
-            ? Array.Empty<NormalizedHardwareId>()
-            : new[] { InventoryNormalizer.ParseHardwareId(hardwareId) };
+        var hardwareIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddId(string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && value.Length <= 512 && !value.Any(char.IsControl))
+                hardwareIds.Add(value.Trim());
+        }
+        AddId(ReadString(() => update.DriverHardwareID));
+        var driverClass = ReadString(() => update.DriverClass);
+        if (int.TryParse(ReadString(() => update.WindowsDriverUpdateEntries.Count), out var count))
+        {
+            for (var i = 0; i < Math.Min(count, 128); i++)
+            {
+                var entryClass = ReadString(() => update.WindowsDriverUpdateEntries.Item(i).DriverClass);
+                if (string.IsNullOrWhiteSpace(driverClass) ||
+                    !string.Equals(entryClass, driverClass, StringComparison.OrdinalIgnoreCase)) continue;
+                AddId(ReadString(() => update.WindowsDriverUpdateEntries.Item(i).DriverHardwareID));
+            }
+        }
+        var normalizedHardwareId = hardwareIds.Select(idValue => InventoryNormalizer.ParseHardwareId(idValue)).ToArray();
         var date = ReadString(() => update.DriverVerDate);
         var dateResult = InventoryNormalizer.NormalizeDriverDate(date);
         var candidate = new DriverCandidate("1.0", "wu:" + updateId,
@@ -247,7 +267,7 @@ static MicrosoftProviderResult Search(DriverDiscoveryRequest request)
             ReadString(() => update.DriverManufacturer),
             null, null, null, dateResult.Normalized, dateResult.Kind,
             SignatureState.Unknown, WhqlState.Unknown,
-            ReadString(() => update.DriverClass), null, request.Architecture,
+            driverClass, null, request.Architecture,
             request.OsVersion, request.OsBuild, normalizedHardwareId,
             Array.Empty<NormalizedHardwareId>(), "OfficialMicrosoft")
         {
@@ -259,8 +279,11 @@ static MicrosoftProviderResult Search(DriverDiscoveryRequest request)
         };
         candidates.Add(candidate);
     }
+    if (candidates.Count == 0 && skipped != 0)
+        return Failure("Windows Update returned incomplete driver information.");
     return new(candidates.Count == 0 ? DiscoverySourceStatus.NotFound : DiscoverySourceStatus.Found,
-        candidates, Array.Empty<string>(), DateTimeOffset.UtcNow - started);
+        candidates, skipped == 0 ? [] : [$"Skipped {skipped} incomplete driver offer(s)."],
+        DateTimeOffset.UtcNow - started);
 }
 
 static string? ReadString(Func<object?> read)
@@ -271,6 +294,7 @@ static string? ReadString(Func<object?> read)
         return item is DateTime date ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : item?.ToString();
     }
     catch (COMException) { return null; }
+    catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
 }
 
 static Uri? ReadUri(Func<object?> read)

@@ -13,7 +13,8 @@ public partial class App : System.Windows.Application
             return;
         }
         base.OnStartup(e);
-        new MainWindow().Show();
+        if (e.Args is ["--developer"]) new MaintenanceWindow().Show();
+        else new MainWindow().Show();
     }
 
     public App()

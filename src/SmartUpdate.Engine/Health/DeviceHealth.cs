@@ -8,6 +8,10 @@ public sealed record HealthFinding(FindingKind Kind, string Item, string Evidenc
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public string? DeviceInstanceId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? LocalPath { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? InstalledVersion { get; init; }
 }
 
 public enum PathState { Present, Missing, Unknown }
@@ -67,6 +71,7 @@ public sealed class DeviceHealth(Func<string, PathState>? probe = null)
             path.StartsWith(systemRoot, StringComparison.OrdinalIgnoreCase) &&
             !path.Contains('%') && !path.Contains("..") && !path.AsSpan(2).Contains(':') &&
             !path.Contains('"') && !path.Any(char.IsControl);
+        var manifests = 0;
         foreach (var app in inventory.RawInventory.Applications)
         {
             token.ThrowIfCancellationRequested();
@@ -76,7 +81,7 @@ public sealed class DeviceHealth(Func<string, PathState>? probe = null)
             {
                 findings.Add(new(FindingKind.ApplicationFolder, app.Name, "Registered install folder missing",
                     "Check for a stale entry. Use Repair or reinstall from the publisher.",
-                    PackageId: app.PackageManagerIdentity));
+                    PackageId: app.PackageManagerIdentity) { LocalPath = path, InstalledVersion = app.Version });
                 continue;
             }
             // DisplayIcon may point at an executable or resource DLL. Never run this registry value.
@@ -85,14 +90,32 @@ public sealed class DeviceHealth(Func<string, PathState>? probe = null)
             var comma = icon.LastIndexOf(',');
             if (comma > 0 && int.TryParse(icon[(comma + 1)..], out _)) icon = icon[..comma];
             icon = icon.Trim().Trim('"');
-            if (IsLocal(icon) && (icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
-                icon.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) && Missing(icon))
+            if (!IsLocal(icon) || !(icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                icon.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))) continue;
+            if (Missing(icon))
+            {
                 findings.Add(new(FindingKind.ApplicationFile, app.Name,
                     $"Registered icon file missing: {Path.GetFileName(icon)}",
-                    "Check whether the app moved. Repair only if affected.", PackageId: app.PackageManagerIdentity));
+                    "Check whether the app moved. Repair only if affected.", PackageId: app.PackageManagerIdentity)
+                    { LocalPath = icon, InstalledVersion = app.Version });
+                continue;
+            }
+            if (!icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                checkedPaths[icon] != PathState.Present || manifests >= 256) continue;
+            manifests++;
+            foreach (var assembly in ManagedDependencies.Read(icon))
+            {
+                var dll = Path.Combine(Path.GetDirectoryName(icon)!, assembly);
+                if (Missing(dll))
+                    findings.Add(new(FindingKind.ApplicationFile, app.Name,
+                        $"Project DLL missing: {assembly}", "Repair the full application package.",
+                        PackageId: app.PackageManagerIdentity) { LocalPath = dll, InstalledVersion = app.Version });
+            }
         }
 
-        foreach (var file in new[] { "kernel32.dll", "user32.dll", "advapi32.dll", "ucrtbase.dll", "sfc.exe", "Dism.exe" })
+        foreach (var file in new[] { "kernel32.dll", "user32.dll", "advapi32.dll", "ucrtbase.dll", "ntdll.dll",
+            "combase.dll", "ole32.dll", "oleaut32.dll", "shell32.dll", "gdi32.dll", "ws2_32.dll",
+            "winhttp.dll", "crypt32.dll", "bcrypt.dll", "msvcrt.dll", "d3d11.dll", "dxgi.dll", "sfc.exe", "Dism.exe" })
             if (Missing(Path.Combine(Environment.SystemDirectory, file)))
                 findings.Add(new(FindingKind.SystemFile, file, "Not found in System32",
                     "Run Verify Windows to check protected files."));
@@ -101,7 +124,8 @@ public sealed class DeviceHealth(Func<string, PathState>? probe = null)
         {
             foreach (var (arch, folder) in new[] { ("x64", "System32"), ("x86", "SysWOW64") })
             {
-                var absent = new[] { "vcruntime140.dll", "msvcp140.dll" }
+                var files = new[] { "vcruntime140.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll" };
+                var absent = (arch == "x64" ? files.Append("vcruntime140_1.dll") : files)
                     .Where(file => Missing(Path.Combine(windows, folder, file))).ToArray();
                 if (absent.Length != 0)
                     findings.Add(new(FindingKind.Runtime, $"Visual C++ v14 ({arch})",
@@ -114,7 +138,7 @@ public sealed class DeviceHealth(Func<string, PathState>? probe = null)
             checkedPaths.Values.Count(state => state == PathState.Unknown));
     }
 
-    private static PathState Probe(string path)
+    internal static PathState Probe(string path)
     {
         try { _ = File.GetAttributes(path); return PathState.Present; }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

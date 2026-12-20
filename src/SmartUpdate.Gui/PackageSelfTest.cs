@@ -26,7 +26,7 @@ internal static class PackageSelfTest
             root.Arrange(new Rect(0, 0, 1100, 700));
             root.UpdateLayout();
             if (window.FindName("ScanButton") is null || window.FindName("DriverTab") is null) return 13;
-            if (window.FindName("MaintenanceButton") is null) return 18;
+            if (window.FindName("MaintenanceButton") != null || window.FindName("HealthTab") is null) return 18;
             window.Close();
             var maintenance = new MaintenanceWindow();
             var content = (FrameworkElement)maintenance.Content;

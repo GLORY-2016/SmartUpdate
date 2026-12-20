@@ -2,12 +2,12 @@
 
 SmartUpdate helps you diagnose driver problems on Windows PCs, including
 machines that have lost network access. The main dashboard and offline driver
-report support English, Arabic and French. The new Maintenance window
-uses English.
+report support English, Arabic and French. The main application includes PC health and application updates.
+Some diagnostic messages from Windows and WinGet appear in English.
 
 ![SmartUpdate desktop scan](docs/dashboard.png)
 
-**[Download SmartUpdate 0.3.0 for Windows x64](https://github.com/GLORY-2016/SmartUpdate/releases/download/v0.3.0/SmartUpdate-0.3.0-win-x64.exe)** · [Release notes and checksum](https://github.com/GLORY-2016/SmartUpdate/releases/tag/v0.3.0)
+**[Download SmartUpdate for Windows x64](https://github.com/GLORY-2016/SmartUpdate/releases/latest)** · [What's new in 0.4.0](docs/releases/v0.4.0.md)
 
 **Windows 11 and compatible Windows 10 systems.** The current
 build targets .NET 10 and Windows build 17763 or later. Windows 7 and 8.1
@@ -30,21 +30,33 @@ unsigned. You can verify the SHA-256 against the checksum on GitHub Releases.
    driver in Windows Settings. Older builds may open the main Windows Update
    page. Windows controls the download, installation and restart prompts.
 4. Use the separate **Windows Update** check for software and system updates.
-   The applications view lists locally installed programs. The full scan
-   also checks WinGet. A scan never installs updates.
+5. Open **Applications** to see WinGet offers first, with the installed
+   and available versions side by side. Search by program, publisher or
+   package identifier. **Update app** checks an exact package and version
+   again before upgrading, then verifies the installed version.
 
-## Maintenance
+## PC health
 
-Choose **Maintenance** in the top bar to review the current scan, or
-start with **Local scan** to skip both online update sources.
+**Local scan** checks files and device status without contacting online
+update providers. Run a full scan to refresh the driver and app offers.
+A scan by itself never installs software.
 
-- **Health & repair** lists device problems and missing file references.
-  Choose **Show related packages** to review matches found by the scan.
-- **Downloads** separates saving a package from updating one WinGet
-  application. Review the target and version before authorizing either.
-- **History** compares the current scan with up to 12 earlier scans stored
-  locally. Save a printable report for your records. This report contains
-  software names and versions, so review it before sharing.
+- Select a missing application folder, registered icon or project DLL.
+  **Repair app** confirms the installed package, tries WinGet repair and
+  checks the path again. If still missing, SmartUpdate tries to download
+  the same version for manual reinstallation. A stale entry may refer to
+  a program you intentionally removed.
+- For optional Visual C++ components, use the matching Microsoft installer.
+  SmartUpdate verifies the download and leaves installation to you.
+- **Verify Windows** runs DISM and SFC checks. **Repair Windows** runs
+  DISM RestoreHealth followed by SFC when appropriate. Windows may request
+  administrator approval. Let an active servicing step finish.
+- Select a device issue to review driver matches. **Download driver**
+  saves a specific Windows Update revision to its cache for later use.
+
+The earlier English maintenance window, including history comparisons
+and printable reports, is available to developers with `--developer`.
+It is hidden during normal startup.
 
 See [desktop maintenance](docs/maintenance.md) for repair options, file
 checks, supported catalogs and the limits of partial scans.
@@ -132,7 +144,7 @@ download with `--verify-package` and check its exit code. Zero indicates
 that the dashboard, worker and notices were verified.
 
 For a GitHub release, match the desktop version with a tag such as
-`v0.3.0` and add the corresponding release notes under `docs/releases/`.
+`v0.4.0` and add the corresponding release notes under `docs/releases/`.
 The release workflow tests the source, builds the EXE on Windows and checks
 its checksum before publishing both files to the tagged release.
 

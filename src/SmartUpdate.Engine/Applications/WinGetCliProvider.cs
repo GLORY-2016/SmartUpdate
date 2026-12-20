@@ -5,25 +5,50 @@ namespace SmartUpdate.Engine.Applications;
 
 public sealed class WinGetCliProvider : IWinGetProvider
 {
-    private readonly string _executable;
+    private readonly string? _executable;
     private readonly TimeSpan _timeout;
 
     public WinGetCliProvider(string? executable = null, TimeSpan? timeout = null)
     {
-        _executable = executable ?? WindowsAlias;
+        _executable = executable;
         _timeout = timeout ?? TimeSpan.FromSeconds(30);
     }
 
-    public bool IsAvailable => ResolveExecutable(_executable) is not null;
+    public bool IsAvailable => ResolveExecutable(_executable ?? WindowsAlias) is not null;
 
-    internal static string WindowsAlias => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Microsoft", "WindowsApps", "winget.exe");
+    internal static string WindowsAlias
+    {
+        get
+        {
+            var alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "WindowsApps", "winget.exe");
+            if (File.Exists(alias)) return alias;
+            // Ask Windows for this user's signed App Installer package. Do not
+            // search the working directory or arbitrary PATH entries for a fallback.
+            try
+            {
+                const string family = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
+                var manager = new Windows.Management.Deployment.PackageManager();
+                foreach (var package in manager.FindPackagesForUser(string.Empty, family))
+                {
+                    if (package.Id.FamilyName != family || !package.Status.VerifyIsOK() ||
+                        package.SignatureKind is not (Windows.ApplicationModel.PackageSignatureKind.Store
+                            or Windows.ApplicationModel.PackageSignatureKind.System)) continue;
+                    var file = Path.Combine(package.InstalledLocation.Path, "winget.exe");
+                    if (Path.IsPathFullyQualified(file) && File.Exists(file)) return file;
+                }
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or
+                UnauthorizedAccessException or InvalidOperationException or NotSupportedException or
+                IOException or ArgumentException or TypeLoadException) { }
+            return alias;
+        }
+    }
 
     public async Task<IReadOnlyList<ApplicationCandidate>> SearchAsync(
         ApplicationDiscoveryRequest request, CancellationToken cancellationToken = default)
     {
-        var executable = ResolveExecutable(_executable);
+        var executable = ResolveExecutable(_executable ?? WindowsAlias);
         if (executable is null)
             throw new IOException("WinGet executable was not found.");
 
@@ -43,9 +68,17 @@ public sealed class WinGetCliProvider : IWinGetProvider
         try
         {
             var table = await RunAsync(executable, arguments, linked.Token).ConfigureAwait(false);
-            if (table.ExitCode != 0)
-                throw new IOException($"WinGet list failed (0x{table.ExitCode:X8}). Check App Installer, network and source agreements.");
-            return Filter(table.Output);
+            if (table.ExitCode == 0)
+            {
+                try { return Filter(table.Output); }
+                catch (IOException) { /* Try the plain installed-package table below. */ }
+            }
+            // Older clients lack --upgrade-available. Reuse the same overall time budget.
+            var full = await RunAsync(executable, ["list", "--source", "winget", "--disable-interactivity"],
+                linked.Token).ConfigureAwait(false);
+            if (full.ExitCode != 0)
+                throw new IOException($"WinGet list failed (0x{full.ExitCode:X8}). Check App Installer, network and source agreements.");
+            return Filter(full.Output);
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested &&
             !cancellationToken.IsCancellationRequested)
@@ -127,7 +160,8 @@ public static class WinGetOutputParser
         }
         if (rows.All(c => c.ReportedInstalledVersion is null))
             throw new IOException("WinGet returned no available-version column.");
-        return rows.GroupBy(c => c.CandidateId, StringComparer.OrdinalIgnoreCase)
+        return rows.Where(c => c.ReportedInstalledVersion != null && c.Version != c.ReportedInstalledVersion)
+            .GroupBy(c => c.CandidateId, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.Count() == 1 ? g.First() : g.First() with
             {
                 ReportedInstalledVersion = null,
@@ -184,7 +218,7 @@ public static class WinGetOutputParser
             var version = installedOnly || !hasUpgrade ? columns[2] : columns[3];
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id) ||
                 string.IsNullOrWhiteSpace(version) || !WinGetPackageActions.ValidId(id) ||
-                version.Contains(' ') || version.Contains('…') || name.Contains('…'))
+                version.Contains(' ') || version.Contains('…') || (installedOnly && name.Contains('…')))
                 continue;
             tableResults.Add(new ApplicationCandidate(id, name, null, version,
                 ApplicationInstallerType.Unknown, "unknown", id, null, "WinGet", null,

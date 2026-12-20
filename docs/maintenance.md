@@ -1,10 +1,12 @@
 # SmartUpdate desktop maintenance
 
-## Choose a scan
+Run the standalone EXE as a standard user. To inspect the earlier English
+developer interface described below, start the executable with the
+`--developer` flag. For normal use open **PC health** or **Applications**
+on the main dashboard. The [0.4.0 notes](releases/v0.4.0.md) explain how
+the integrated repair flow works.
 
-Extract the entire Windows x64 archive and run SmartUpdate.Gui.exe. Keep
-SmartUpdate.WuaWorker.exe and its supporting files beside the GUI. Run as a
-standard user. Windows will request elevation when needed.
+## Choose a scan
 
 **Local scan** checks device records, machine and current-user uninstall
 entries and selected file references. It skips both online update sources.

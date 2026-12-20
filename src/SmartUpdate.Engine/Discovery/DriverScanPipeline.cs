@@ -24,7 +24,8 @@ public sealed class DriverScanPipeline
         SystemInventory inventory, CancellationToken cancellationToken = default)
     {
         var devices = inventory.NormalizedInventory.Devices
-            .Where(device => device.Classification.Updateability == "Candidate")
+            .Where(device => device.Classification.Updateability == "Candidate" ||
+                (device.Driver.ProblemCode is > 0 and not 22 and not 45 && device.HardwareIds.Count > 0))
             .ToArray();
         if (devices.Length == 0)
         {

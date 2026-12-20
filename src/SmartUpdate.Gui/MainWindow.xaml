@@ -21,13 +21,8 @@
      <TextBlock FontSize="20" FontWeight="SemiBold" Margin="9,0,0,1">Smart<Run Foreground="#55B3FF">Update</Run></TextBlock>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,6,0" WindowChrome.IsHitTestVisibleInChrome="True">
-     <Button x:Name="MaintenanceButton" Click="OpenMaintenance" Style="{StaticResource Flat}"
-             Height="36" Margin="0,0,8,0" ToolTip="{DynamicResource MaintenanceHint}">
-      <StackPanel Orientation="Horizontal">
-       <TextBlock Style="{StaticResource Icon}" FontSize="16" Text="&#xE90F;"/>
-       <TextBlock Margin="8,0,0,0" Text="{DynamicResource Maintenance}"/>
-      </StackPanel>
-     </Button>
+     <TextBlock Name="CareStatus" Visibility="Collapsed" Foreground="{StaticResource Blue}" MaxWidth="174" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="6,0"/>
+     <Button Name="StopOperation" Visibility="Collapsed" Click="StopCare" Height="36" Padding="10,4" Margin="0,0,8,0"/>
      <Button Style="{StaticResource Flat}" Click="ChooseLanguage" Height="36" ToolTip="Language · اللغة · Langue">
       <StackPanel Orientation="Horizontal">
        <TextBlock Style="{StaticResource Icon}" FontSize="16" Text="&#xE774;"/>
@@ -45,7 +40,7 @@
    <Grid Grid.Row="1" x:Name="Body">
     <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Border Background="#0D1729" BorderBrush="#202F48" BorderThickness="0,0,1,0">
-     <DockPanel Margin="0,22,0,15">
+     <DockPanel Margin="0,18,0,11">
       <StackPanel DockPanel.Dock="Bottom">
        <Button x:Name="SourceLink" Click="OpenSource" Style="{StaticResource Flat}" HorizontalContentAlignment="Left" Margin="12,0" Padding="15,12">
         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE943;"/><TextBlock Margin="16,0,0,0" Text="GitHub" FlowDirection="LeftToRight"/></StackPanel>
@@ -57,18 +52,21 @@
          <TextBlock Text="{DynamicResource SystemTitle}" Foreground="#AABBCE" FontWeight="SemiBold" FontSize="12" Margin="9,0,0,0"/>
         </StackPanel>
         <TextBlock x:Name="OsName" FontSize="12" Margin="0,7,0,2" Foreground="#92A6C3" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
-        <TextBlock FontSize="11.5" Foreground="#8093B2" Text="SmartUpdate  0.3.0" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+        <TextBlock FontSize="11.5" Foreground="#8093B2" Text="SmartUpdate  0.4.0" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
        </StackPanel>
       </StackPanel>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel>
        <RadioButton Name="HomeTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="{DynamicResource ScanPage}"/>
        <RadioButton Name="DriverTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE950;" Content="{DynamicResource Drivers}"/>
        <RadioButton Name="WindowsTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE895;" Content="Windows Update"/>
        <RadioButton Name="AppsTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE71D;" Content="{DynamicResource Apps}"/>
-       <Border Height="1" Margin="24,17" Background="#233249"/>
+       <RadioButton Name="HealthTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE95E;" Content="{DynamicResource Health}"/>
+       <Border Height="1" Margin="24,12" Background="#233249"/>
        <RadioButton Name="ToolsTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="{DynamicResource Tools}"/>
        <RadioButton Name="LogTab" GroupName="Views" Checked="Navigate" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="{DynamicResource Log}"/>
       </StackPanel>
+      </ScrollViewer>
      </DockPanel>
     </Border>
     <Grid Grid.Column="1" x:Name="Pages">
@@ -183,7 +181,8 @@
           <TextBox Name="Hardware" IsReadOnly="True" BorderThickness="0" Padding="0" Foreground="#DAE9FC" Background="Transparent" FontSize="12" FontFamily="Consolas" FlowDirection="LeftToRight" TextWrapping="Wrap" Margin="0,6,0,4" AutomationProperties.Name="{DynamicResource HardwareId}"/>
           <TextBlock Name="OfferInfo" TextWrapping="Wrap" Foreground="#70D7FF" Margin="0,6,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
           <Button Name="WizardButton" Click="UpdateDevice" Margin="0,12,0,0" Style="{StaticResource Primary}" Padding="6,9" Content="{DynamicResource Wizard}"/>
-          <Button Name="ReviewButton" Click="ReviewDriver" Margin="0,7,0,0" Padding="6,9" Content="{DynamicResource Review}"/>
+          <Button Name="CacheButton" Click="CacheSelected" Margin="0,7,0,0" Padding="6,9" Content="{DynamicResource CacheDriver}"/>
+           <Button Name="ReviewButton" Click="ReviewDriver" Margin="0,7,0,0" Padding="6,9" Content="{DynamicResource Review}"/>
           <Button Name="CatalogButton" Click="OpenCatalog" Margin="0,7,0,0" Padding="6,10" Content="{DynamicResource Catalog}"/>
           <Button Name="VendorButton" Click="OpenVendor" Margin="0,7,0,0" Padding="6,10"/>
           <Button Name="ChipButton" Click="OpenChip" Margin="0,7,0,0" Padding="6,10"/>
@@ -222,17 +221,57 @@
       </ListBox>
      </Grid>
      <Grid Name="AppsPage" Visibility="Collapsed" Margin="29,26">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-      <DockPanel><Button DockPanel.Dock="Right" Click="StartOrReturn" Style="{StaticResource Primary}" Content="{DynamicResource Start}" VerticalAlignment="Top"/>
-       <StackPanel Margin="0,0,12,0"><TextBlock Style="{StaticResource Title}" Text="{DynamicResource Apps}"/><TextBlock Name="AppsSummary" Style="{StaticResource Lead}"/></StackPanel>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel>
+       <Button Name="AppScan" DockPanel.Dock="Right" Click="ScanClick" Content="{DynamicResource Start}" VerticalAlignment="Top"/>
+       <StackPanel Margin="0,0,12,0"><TextBlock Style="{StaticResource Title}" Text="{DynamicResource Apps}"/><TextBlock Name="AppsSummary" Style="{StaticResource Lead}" TextWrapping="Wrap"/></StackPanel>
       </DockPanel>
-      <TextBox Grid.Row="1" Name="AppQuery" Tag="{DynamicResource SearchApps}" AutomationProperties.Name="{DynamicResource SearchApps}" TextChanged="SearchChanged" Margin="0,18,5,14" Style="{StaticResource SearchBox}"/>
-      <ListBox Name="AppList" Grid.Row="2" AutomationProperties.Name="{DynamicResource Apps}">
+      <DockPanel Grid.Row="1" Margin="0,14,0,12">
+       <CheckBox Name="OnlyUpdates" DockPanel.Dock="Right" Foreground="{StaticResource White}" Margin="14,0,0,0" VerticalAlignment="Center" Content="{DynamicResource UpdatesOnly}" Click="FilterPrograms"/>
+       <TextBox Name="AppQuery" Tag="{DynamicResource SearchApps}" AutomationProperties.Name="{DynamicResource SearchApps}" TextChanged="SearchChanged" Style="{StaticResource SearchBox}"/>
+      </DockPanel>
+      <ListBox Name="AppList" Grid.Row="2" AutomationProperties.Name="{DynamicResource Apps}" SelectionChanged="ProgramSelected">
        <ListBox.ItemTemplate><DataTemplate>
-        <DockPanel><TextBlock Text="{Binding Detail}" DockPanel.Dock="Right" Margin="15,0,0,0" Foreground="{StaticResource Blue}" MaxWidth="185"/>
-         <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold"/><TextBlock Text="{Binding Publisher}" Foreground="{StaticResource Sub}" FontSize="13" Margin="0,4,0,0"/></StackPanel></DockPanel>
+        <DockPanel>
+         <TextBlock Text="{Binding Detail}" DockPanel.Dock="Right" Margin="12,0,0,0" Foreground="{StaticResource Blue}" MaxWidth="235" FlowDirection="LeftToRight" TextWrapping="Wrap" VerticalAlignment="Center"/>
+         <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding Publisher}" Foreground="{StaticResource Sub}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"/></StackPanel>
+        </DockPanel>
        </DataTemplate></ListBox.ItemTemplate>
       </ListBox>
+      <DockPanel Grid.Row="3" Margin="0,12,0,0">
+       <Button Name="UpgradeButton" DockPanel.Dock="Right" Click="UpgradeSelected" Style="{StaticResource Primary}" Content="{DynamicResource UpdateApp}"/>
+       <TextBlock Name="AppActionHint" VerticalAlignment="Center" Foreground="{StaticResource Sub}" Margin="0,0,12,0" TextWrapping="Wrap"/>
+      </DockPanel>
+     </Grid>
+     <Grid Name="HealthPage" Visibility="Collapsed" Margin="29,26">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,14">
+       <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+        <Button Name="LocalScan" DockPanel.Dock="Right" Click="InspectLocal" Content="{DynamicResource LocalCheck}" VerticalAlignment="Top"/>
+        <Button Click="OpenDownloads" Style="{StaticResource Flat}" Padding="8,5" Content="{DynamicResource LocalFolder}"/>
+       </StackPanel>
+       <StackPanel Margin="0,0,12,0">
+        <TextBlock Style="{StaticResource Title}" Text="{DynamicResource Health}"/>
+        <TextBlock Name="HealthSummary" Style="{StaticResource Lead}" TextWrapping="Wrap"/>
+       </StackPanel>
+      </DockPanel>
+      <ListBox Name="HealthList" Grid.Row="1" SelectionChanged="HealthSelected" AutomationProperties.Name="{DynamicResource Health}">
+       <ListBox.ItemTemplate><DataTemplate>
+        <StackPanel>
+         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+         <TextBlock Text="{Binding Detail}" Foreground="{StaticResource Sub}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+       </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+      <StackPanel Grid.Row="2" Margin="0,12,0,0">
+       <TextBlock Name="HealthHint" TextWrapping="Wrap" Foreground="{StaticResource Sub}" Margin="0,0,0,10"/>
+       <WrapPanel>
+        <Button Name="RepairButton" Click="RepairSelected" Style="{StaticResource Primary}" Margin="0,0,8,4"/>
+        <Button Name="VerifyWindows" Click="VerifyClick" Content="{DynamicResource VerifyOs}" Margin="0,0,8,4"/>
+        <Button Name="RepairWindows" Click="RepairClick" Content="{DynamicResource RepairOs}" Margin="0,0,0,4"/>
+       </WrapPanel>
+      </StackPanel>
      </Grid>
      <Grid Name="ToolsPage" Visibility="Collapsed" Margin="29,26">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

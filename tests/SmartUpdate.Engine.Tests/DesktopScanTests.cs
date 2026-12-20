@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using SmartUpdate.Engine.Discovery;
+using SmartUpdate.Engine.Applications;
 using SmartUpdate.Engine.Inventory;
 using SmartUpdate.Engine.Matching;
 using SmartUpdate.Gui;
@@ -28,7 +29,8 @@ public sealed class DesktopScanTests
                 // A standalone STA thread needs the synchronization context normally installed by Application.Run.
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
                 var provider = new Provider(status);
-                var pipeline = new ScanPipeline(new Fixture(), [new WindowsUpdateDriverDiscoverySource(provider)], []);
+                var pipeline = new ScanPipeline(new Fixture(), [new WindowsUpdateDriverDiscoverySource(provider)],
+                    [new WinGetApplicationDiscoverySource(new ProgramProvider())]);
                 window = new MainWindow(new SmartUpdateUiService(scanPipeline: pipeline, snapshotStore: new NoDisk()));
                 T Find<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
                 void Click(string name) => Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -37,9 +39,11 @@ public sealed class DesktopScanTests
                 root.Arrange(new Rect(0, 0, 920, 620));
                 root.UpdateLayout();
                 Assert.Equal("—", Find<TextBlock>("DeviceCount").Text);
+                Assert.Null(window.FindName("MaintenanceButton"));
+                Assert.False(Find<Button>("UpgradeButton").IsEnabled);
                 Click("ScanButton");
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                while (!Find<Button>("MaintenanceButton").IsEnabled && timer.Elapsed < TimeSpan.FromSeconds(10))
+                while (Find<RadioButton>("DriverTab").IsChecked != true && timer.Elapsed < TimeSpan.FromSeconds(10))
                     window.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
                 Assert.True(Find<RadioButton>("DriverTab").IsChecked);
                 Assert.Equal(1, provider.Calls);
@@ -60,6 +64,20 @@ public sealed class DesktopScanTests
                 Find<TextBox>("Query").Text = "no matches";
                 Assert.Equal(Visibility.Collapsed, Find<Border>("Details").Visibility);
                 Assert.Equal(Visibility.Visible, Find<TextBlock>("NoDevices").Visibility);
+                Find<RadioButton>("HealthTab").IsChecked = true;
+                Assert.Equal(Visibility.Visible, Find<Grid>("HealthPage").Visibility);
+                Assert.True(Find<ListBox>("HealthList").Items.Count > 0);
+                Click("RepairButton");
+                Assert.True(Find<RadioButton>("DriverTab").IsChecked);
+                Assert.Equal("Wireless", Find<TextBlock>("DeviceName").Text);
+                Find<RadioButton>("AppsTab").IsChecked = true;
+                Assert.Equal(Visibility.Visible, Find<Grid>("AppsPage").Visibility);
+                Assert.True(Find<Button>("UpgradeButton").IsEnabled);
+                Find<TextBox>("AppQuery").Text = "Vendor.Editor";
+                Assert.Single(Find<ListBox>("AppList").Items.Cast<object>());
+                Find<TextBox>("AppQuery").Text = "No such program";
+                Assert.Empty(Find<ListBox>("AppList").Items.Cast<object>());
+                Assert.False(Find<Button>("UpgradeButton").IsEnabled);
                 Assert.Equal(1, provider.Calls);
             }
             catch (Exception ex) { error = ex; }
@@ -69,6 +87,14 @@ public sealed class DesktopScanTests
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
         Assert.Null(error);
+    }
+
+    private sealed class ProgramProvider : IWinGetProvider
+    {
+        public bool IsAvailable => true;
+        public Task<IReadOnlyList<ApplicationCandidate>> SearchAsync(ApplicationDiscoveryRequest request,
+            CancellationToken cancellationToken = default) => Task.FromResult(WinGetOutputParser.ParsePreview(
+                """[{"Id":"Vendor.Editor","Name":"Editor","Version":"1.0","AvailableVersion":"2.0"}]"""));
     }
 
     private sealed class NoDisk : IInventorySnapshotStore

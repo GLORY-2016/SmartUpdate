@@ -21,7 +21,11 @@ public static class WinGetPackageActions
         Directory.CreateDirectory(folder);
         await RunAsync(["download", "--id", id, "--exact", "--version", version,
             "--download-directory", folder, "--skip-dependencies"], token).ConfigureAwait(false);
-        if (!Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any())
+        var files = Directory.EnumerateFiles(folder, "*", new EnumerationOptions {
+            RecurseSubdirectories = true, MaxRecursionDepth = 4, AttributesToSkip = FileAttributes.ReparsePoint });
+        if (!files.Any(path => (Path.GetExtension(path).ToLowerInvariant() is
+            ".msi" or ".exe" or ".msix" or ".msixbundle" or ".appx" or ".appxbundle" or ".zip") &&
+            new FileInfo(path).Length > 0))
             throw new IOException("WinGet did not save a package.");
         return folder;
     }
@@ -58,13 +62,14 @@ public static class WinGetPackageActions
     internal static async Task<string> RunAsync(string[] args, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!File.Exists(WinGetCliProvider.WindowsAlias))
+        var executable = WinGetCliProvider.WindowsAlias;
+        if (!File.Exists(executable))
             throw new IOException("Install or update Microsoft App Installer to enable WinGet.");
-        var result = await WinGetCliProvider.RunAsync(WinGetCliProvider.WindowsAlias,
+        var result = await WinGetCliProvider.RunAsync(executable,
             [.. args, "--source", "winget", "--disable-interactivity"], token).ConfigureAwait(false);
         if (result.ExitCode != 0)
             throw new IOException($"WinGet {args[0]} failed (0x{result.ExitCode:X8}). " +
-                "Check App Installer, connectivity, agreements and package support. No fallback was run.");
+                "Check App Installer, connectivity, agreements and package support.");
         return result.Output;
     }
 }

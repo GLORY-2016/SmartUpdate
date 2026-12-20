@@ -18,7 +18,7 @@ namespace SmartUpdate.Gui;
 
 public partial class MainWindow : Window
 {
-    private enum Work { Idle, Devices, Windows, Folder }
+    private enum Work { Idle, Devices, Windows, Folder, Care }
     private enum Filter { All, Issues, Offers }
 
     private readonly SmartUpdateUiService _service;
@@ -75,20 +75,6 @@ public partial class MainWindow : Window
         Refresh();
     }
 
-    private void OpenMaintenance(object sender, RoutedEventArgs e)
-    {
-        if (_work != Work.Idle || _wizardActive) return;
-        var window = new MaintenanceWindow(_service, _scan) { Owner = this };
-        window.ShowDialog();
-        var latest = window.ViewModel.CurrentScan;
-        if (latest != null && !ReferenceEquals(latest, _scan))
-        {
-            _notice = null;
-            ApplyInventory(latest, DriverDiagnostics.Analyze(latest.Inventory, latest.Drivers));
-            Refresh();
-        }
-    }
-
     private void ChooseLanguage(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu { PlacementTarget = (Button)sender,
@@ -117,7 +103,7 @@ public partial class MainWindow : Window
     private void Navigate(object sender, RoutedEventArgs e)
     {
         var selected = sender == DriverTab ? DriverPage : sender == WindowsTab ? WindowsPage :
-            sender == AppsTab ? AppsPage : sender == ToolsTab ? ToolsPage : sender == LogTab ? LogPage : Home;
+            sender == HealthTab ? HealthPage : sender == AppsTab ? AppsPage : sender == ToolsTab ? ToolsPage : sender == LogTab ? LogPage : Home;
         foreach (FrameworkElement page in Pages.Children)
             page.Visibility = page == selected ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -138,6 +124,7 @@ public partial class MainWindow : Window
     private void CloseApp(object sender, RoutedEventArgs e) => Close();
     private void WindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (_work == Work.Care) { e.Cancel = true; StopCare(sender, new RoutedEventArgs()); return; }
         if (_wizardActive) { e.Cancel = true; return; }
         _closed = true;
         _operation?.Cancel();
@@ -160,19 +147,19 @@ public partial class MainWindow : Window
         ScanIcon.Data = Geometry.Parse(scanning ? "M8,6 L34,33 M34,6 L8,33" :
             "M1,13 V5 Q1,1 5,1 H13 M29,1 H37 Q41,1 41,5 V13 M41,27 V35 Q41,39 37,39 H29 M13,39 H5 Q1,39 1,35 V27 M4,20 H38");
         ScanButton.IsEnabled = _work is Work.Idle or Work.Devices;
-        MaintenanceButton.IsEnabled = _work == Work.Idle && !_wizardActive;
         DeviceCount.Text = scanned ? _findings.Count.ToString() : "—";
         ProblemCount.Text = scanned ? _findings.Count(IsIssue).ToString() : "—";
         OfferCount.Text = scanned && (HasSource || _findings.Any(HasOffer)) ? _findings.Count(HasOffer).ToString() : "—";
-        ScanNotice.Text = T(scanned && !HasSource && !scanning ? "Incomplete" : "Safe");
+        ScanNotice.Text = T(!scanning && _scan?.LocalOnly == true ? "LocalHint" :
+            scanned && !HasSource && !scanning ? "Incomplete" : "Safe");
         LastScan.Text = _scan is null ? T("Never") :
             $"{T("Last")}   ·   {_scan.Inventory.CollectedAtUtc.ToLocalTime():g}";
         DriverSummary.Text = scanning ? T("Working") : !scanned ? T("Before") :
-            !HasSource ? T("Incomplete") : $"{T("Checked")}  {DeviceCount.Text}     ·     {T("Problems")}  {ProblemCount.Text}     ·     {T("Offers")}  {OfferCount.Text}";
+            _scan!.LocalOnly ? T("LocalHint") : !HasSource ? T("Incomplete") : $"{T("Checked")}  {DeviceCount.Text}     ·     {T("Problems")}  {ProblemCount.Text}     ·     {T("Offers")}  {OfferCount.Text}";
         Unassigned.Visibility = Visible(!scanning && _unassigned.Length > 0);
         Unassigned.Content = $"{T("OtherOffers")}  ·  {_unassigned.Length}   ↗";
         WizardButton.IsEnabled = _work == Work.Idle;
-        AppsSummary.Text = scanned ? $"{T("AppsHint")}   ·   {_scan!.Inventory.NormalizedInventory.Applications.Count}" : T("Before");
+        ShowHealth();
         ToolSummary.Text = T(scanned ? "ToolsHint" : "Before");
         SaveReport.Content = T(scanned ? "ExportReport" : "Start");
         PickFolder.Content = T(_work == Work.Folder ? "Stop" : scanned ? "Pick" : "Start");
@@ -220,10 +207,11 @@ public partial class MainWindow : Window
         {
             _notice = "Failed";
             Log(ex.Message, AuditSeverity.Error);
-            if (!_closed) MessageBox.Show(this, T("Failed"), "SmartUpdate", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (!_closed) MessageBox.Show(this, _work == Work.Care ? ex.Message : T("Failed"), "SmartUpdate", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
+            CareStatus.Text = "";
             _operation = null;
             _work = Work.Idle;
             SweepRotation.BeginAnimation(RotateTransform.AngleProperty, null);
@@ -251,6 +239,8 @@ public partial class MainWindow : Window
     private void ApplyInventory(UiScanResult next, IReadOnlyList<DriverFinding> findings)
     {
         _scan = next;
+        _offersInvalidated = false;
+        OnlyUpdates.IsChecked = false;
         _findings = findings;
         var matched = findings.Where(HasOffer).Select(f => f.Candidate!.CandidateId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -352,21 +342,15 @@ public partial class MainWindow : Window
         Hardware.Text = f.HardwareId ?? f.Device.HardwareIds.FirstOrDefault()?.Raw ?? "—";
         OfferInfo.Text = f.Candidate?.UpdateTitle ?? f.Candidate?.Version ?? "";
         OfferInfo.Visibility = Visible(OfferInfo.Text.Length > 0);
+        CacheButton.Visibility = Visible(f.Candidate is { SourceType: "OfficialMicrosoft", UpdateRevision: >= 0 } candidate
+            && Guid.TryParse(candidate.SourceIdentifier, out var guid) && guid != Guid.Empty);
+        CacheButton.IsEnabled = _work == Work.Idle;
         WizardButton.Visibility = Visible(DeviceWizard.CanReview(f));
         CatalogButton.Visibility = Visible(DriverDiagnostics.IsSupportLink(f.CatalogUrl));
         VendorButton.Visibility = Visible(DriverDiagnostics.IsSupportLink(f.SupportUrl));
         ChipButton.Visibility = Visible(DriverDiagnostics.IsSupportLink(f.ComponentUrl));
         VendorButton.Content = $"{T("Support")}  ·  {f.SupportName}  ↗";
         ChipButton.Content = $"{T("Support")}  ·  {f.ComponentName}  ↗";
-    }
-
-    private void ShowPrograms()
-    {
-        var q = AppQuery.Text.Trim();
-        AppList.ItemsSource = _scan?.Inventory.NormalizedInventory.Applications
-            .Where(a => Contains(a.ProductName, q) || Contains(a.Publisher, q))
-            .OrderBy(a => a.ProductName, StringComparer.CurrentCultureIgnoreCase)
-            .Select(a => new InfoLine(a.ProductName, a.Version ?? "—", a.Publisher ?? "—")).ToArray();
     }
 
     private void OpenSource(object sender, RoutedEventArgs e) => Launch(new Uri("https://github.com/GLORY-2016/SmartUpdate"));
